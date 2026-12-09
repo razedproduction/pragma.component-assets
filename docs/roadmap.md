@@ -1,0 +1,113 @@
+# pragma.component-assets roadmap
+
+The principle, as in the other components: **a vertical slice before breadth**. M1 is exactly what
+the ecosystem's editor-first plan needs (pragma.engine `docs/roadmap.md`, stage E4) and what the
+runtime asks for (AS1, issue #1): a directory as a VFS, deterministic asynchronous loads, PNG and
+glTF, hot reload. A headless example (`assets_sim`) loads a fixed project from memory and from a
+directory with a per-frame hash of completions, and every later milestone is verified on it.
+
+Legend: ✅ done · 🚧 in progress · 📋 planned
+
+| Milestone | Version | Essence | Status |
+|---|---|---|---|
+| M0 | 0.0.1 | Repository foundation and design | 🚧 |
+| M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | 📋 |
+| M2 | 0.2.0 | Dependencies and lifetimes: the dependency graph, cascaded reloads, unloading and budgets, cancellation and priorities; JPEG, HDR, KTX2 (uncompressed and BC), font collections | 📋 |
+| M3 | 0.3.0 | Asset database for tools: stable ids in `.meta` files, import settings, renames and moves, dependency queries, change events for the editor | 📋 |
+| M4 | 0.4.0 | Cooking and packs: processed formats, texture compression, a content-addressed cache, pack archives mounted in the VFS, the player loading packs | 📋 |
+| M5 | 0.5.0 | Hardening: fuzzing of every decoder, soak with hot reload, benchmarks and the bench gate, semver | 📋 |
+| M6 | 1.0.0 | Stable API, publication | 📋 |
+
+Requirements from other repositories: runtime AS1 (issue #1) is covered by M1. The integration
+module `pragma_engine_assets` lives in pragma.engine.
+
+---
+
+## M0 — Foundation and design
+
+- [x] README, DECISIONS #1–#11, roadmap
+- [ ] Workspace and CI with the siblings' rules; crates `pragma_assets_core` (paths, ids,
+      handles, errors, limits; layer 0), `pragma_assets_vfs` (1), `pragma_assets_server` (2),
+      `pragma_assets_formats` (decoders; 2), the facade `pragma_assets` (3)
+- [ ] Architecture document: the request lifecycle, handles and lifetimes, the loader contract,
+      the VFS, determinism and replay
+
+## M1 — Editor slice (0.1.0)
+
+Stage E4 of the editor-first plan; runtime AS1.
+
+- [ ] Paths: normalization, validation, no escape from a mount (DECISIONS #4)
+- [ ] VFS: mounts with priorities; `DirectorySource`, `MemorySource`; read, list, metadata on the
+      executor's blocking pool
+- [ ] `AssetServer`: `load::<T>(path)` → `Handle<T>` with a `RequestId` in request order;
+      deduplication of the same path; `poll_completed` (data, ordered by id, never blocking);
+      `get(&handle)`; strong and weak handles with reference counts
+- [ ] Loader registry by extension and magic bytes (DECISIONS #7); `LoadCx` with dependency loads
+- [ ] Decoders: PNG → `Image` (8 and 16 bit, sRGB flag); glTF 2.0 (`.gltf` with external buffers
+      and `.glb`) → `GltfScene` with `MeshData` (positions, normals, tangents, UVs, colors,
+      indices), `Material` (metallic-roughness factors and texture references) and the node tree;
+      textures as dependency loads; font files → `FontBytes`
+- [ ] Limits in `ServerConfig` for every decoder (DECISIONS #8); typed `AssetError` with the path
+      and the stage (read, decode, validate)
+- [ ] Content hash (BLAKE3) on every completion
+- [ ] Hot reload by polling (DECISIONS #6): watched files of loaded assets, `poll_reloads` as data,
+      the previous version kept on a failed reload
+- [ ] `assets_sim`: a fixed project from memory and from a directory; the hash of completions
+      equal on 1 and N workers when applied by request id
+- [ ] Tests: path validation against an oracle (proptest); dedup and reference counts; a failed
+      reload keeps the old data; limits reject oversized inputs; decoders on the glTF sample models
+      and the PNG suite
+
+**Done when:** pragma.engine's `sandbox` loads a glTF model with PNG textures from a project
+directory without stalling a frame, and editing the PNG on disk updates it within a second.
+
+## M2 — Dependencies and lifetimes (0.2.0)
+
+- [ ] The dependency graph: a reload of a texture reloads the materials and scenes that use it,
+      in dependency order, at one frame boundary
+- [ ] Unloading when the last strong handle drops, with a grace period; memory budgets per asset
+      type with LRU eviction of unreferenced assets and counters
+- [ ] Cancellation of requests no longer needed; priorities (visible first)
+- [ ] Decoders: JPEG (`zune-jpeg`), Radiance HDR, KTX2 with uncompressed and BC payloads (no
+      Basis Universal transcoding), glTF extensions used by the renderer (texture transform,
+      emissive strength), font collections
+- [ ] Load statistics in a report (bytes read, decode time, failures by stage)
+
+## M3 — Asset database for tools (0.3.0)
+
+What the editor needs once it edits projects (editor M2).
+
+- [ ] Stable asset ids in `.meta` sidecar files (DECISIONS #10), created on first sight; scenes
+      reference ids
+- [ ] Import settings per asset in the `.meta` file (sRGB, mip generation, mesh scale and axes),
+      versioned
+- [ ] Rename and move tracking (by id), missing and orphaned `.meta` detection
+- [ ] Dependency queries (what uses this texture, what does this scene need)
+- [ ] Change events for the editor's asset browser, as data
+
+## M4 — Cooking and packs (0.4.0)
+
+- [ ] Processed formats: binary meshes ready for the renderer's upload, textures with mips
+- [ ] Texture compression to BC (and ASTC later), own encoder or a pure-Rust crate that passes the
+      audit
+- [ ] A content-addressed cache of processed outputs keyed by source hash and import settings
+- [ ] Pack archives: an index plus aligned blobs, mounted as a VFS source; integrity hashes
+- [ ] `pragma-player` (pragma.engine) loads packs instead of a project directory
+
+## M5 — Hardening (0.5.0)
+
+- [ ] cargo-fuzz for every decoder, the pack index and `.meta` files
+- [ ] Soak: hours of loads, unloads and hot reloads; memory does not grow
+- [ ] Benchmarks (load throughput, many small files, large glTF) and the bench gate;
+      `cargo semver-checks`
+
+## M6 — 1.0.0
+
+- [ ] API review; every public item documented with an example; publication
+
+## Out of scope
+
+GPU uploads and GPU formats' use (pragma.component-renderer), font parsing and glyphs
+(pragma.component-ui), audio codecs and streaming (pragma_audio_assets), scene formats and
+prefabs (pragma.component-runtime), the asset browser UI (pragma.component-editor), networking and
+downloadable content delivery (DECISIONS #1).

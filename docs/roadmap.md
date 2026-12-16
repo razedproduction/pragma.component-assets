@@ -36,6 +36,8 @@ module `pragma_engine_assets` lives in pragma.engine.
 
 - [Changes from the design baseline](https://github.com/razedproduction/pragma.component-assets/compare/2b50aea...cc9e45a)
   include the five-crate workspace, layer and purity checks, CI and the architecture.
+  A follow-up aligned [contribution rules](../CONTRIBUTING.md) and the changelog with
+  sibling components. Formatting and the workspace audit passed again.
   The crates expose no API yet. Runtime AS1 remains in M1.
 - Windows checks passed for formatting, Clippy, tests and docs (including MSRV tests
   and docs), the workspace audit and cargo-deny. There were zero tests and zero

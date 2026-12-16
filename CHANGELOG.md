@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning is [SemVer](https://semver.org/).
+
+## [Unreleased]
 
 ### Added
 

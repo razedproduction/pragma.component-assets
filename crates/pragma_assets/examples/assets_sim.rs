@@ -53,16 +53,16 @@ fn main() -> Result<(), String> {
     for name in ["a.ttf", "b.ttf"] {
         let b = format!("OTTO00000000{name}").into_bytes();
         std::fs::write(root.join(name), &b).map_err(|e| e.to_string())?;
-        mem.0.insert(
+        mem.insert(
             Path::new(&format!("/{name}")).map_err(|e| format!("{e:?}"))?,
             b,
         );
     }
-    let expected = run(1, MemorySource(mem.0.clone()))?;
+    let expected = run(1, mem.clone())?;
     for actual in [
         run(4, mem)?,
-        run(1, DirectorySource(root.clone()))?,
-        run(4, DirectorySource(root.clone()))?,
+        run(1, DirectorySource::new(root.clone()))?,
+        run(4, DirectorySource::new(root.clone()))?,
     ] {
         if actual != expected {
             return Err("replay mismatch".into());

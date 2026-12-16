@@ -1,191 +1,348 @@
-//! Renderer-independent editor formats.
+//! Built-in loaders and their renderer-independent output (DECISIONS #5, #8, #9): PNG to
+//! [`Image`], static glTF 2.0 to [`GltfScene`], TrueType and OpenType files to [`FontBytes`].
+//!
+//! Every loader checks the limits of [`ServerConfig`] before it allocates and reports a
+//! violation as [`Stage::Validate`].
+//!
+//! ```
+//! use pragma_assets_core::{LoadCx, Loader, Path, ServerConfig, Stage};
+//! use pragma_assets_formats::Gltf;
+//!
+//! let json = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh%20data.bin","byteLength":4}]}"#;
+//! let path = Path::new("/models/box.gltf")?;
+//! let config = ServerConfig::default();
+//! let deps = Gltf.dependencies(json, &LoadCx::new(&path, &config, &[]))?;
+//! assert_eq!(deps[0].name(), "/models/mesh data.bin");
+//! # Ok::<(), Stage>(())
+//! ```
 #![forbid(unsafe_code)]
-use Stage::{Decode as D, Validate as V};
 use pragma_assets_core::*;
 use std::io::Cursor;
-/// Expanded PNG, network byte order for 16-bit samples.
-#[derive(Debug)]
+
+/// Channels of a decoded image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ColorType {
+    /// Luminance.
+    Gray,
+    /// Luminance and alpha.
+    GrayAlpha,
+    /// Red, green, blue.
+    Rgb,
+    /// Red, green, blue, alpha.
+    Rgba,
+}
+
+impl ColorType {
+    /// Samples per pixel.
+    pub fn channels(self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::GrayAlpha => 2,
+            Self::Rgb => 3,
+            Self::Rgba => 4,
+        }
+    }
+}
+
+/// Bits per sample of a decoded image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BitDepth {
+    /// One byte per sample.
+    Eight,
+    /// Two bytes per sample, big-endian as in PNG.
+    Sixteen,
+}
+
+/// A decoded image: palettes and sub-byte depths are expanded, rows are tightly packed.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
-    /// Pixel dimensions.
+    /// Width and height in pixels.
     pub size: [u32; 2],
     /// Channel layout.
-    pub color: png::ColorType,
+    pub color: ColorType,
     /// Sample precision.
-    pub depth: png::BitDepth,
-    /// Explicit sRGB chunk.
+    pub depth: BitDepth,
+    /// The file declared sRGB with an `sRGB` chunk.
     pub srgb: bool,
-    /// Packed scanlines.
+    /// Rows top to bottom.
     pub bytes: Vec<u8>,
 }
-/// PNG loader.
-#[derive(Debug)]
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// PNG, 1 to 16 bits per sample, every color type (the `png` crate).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Png;
+
 impl Loader for Png {
     type Output = Image;
-    fn accepts(&self, e: &str, b: &[u8]) -> bool {
-        e == "png" || b.starts_with(b"\x89PNG")
+
+    fn extensions(&self) -> &[&str] {
+        &["png"]
     }
-    fn decode(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<Image, Stage> {
-        let c = cx.1;
-        if b.len() > c.file {
-            return Err(V);
+
+    fn sniff(&self, header: &[u8]) -> bool {
+        header.starts_with(PNG_SIGNATURE)
+    }
+
+    fn decode(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Image, Stage> {
+        let c = cx.config();
+        if bytes.len() > c.max_file_bytes {
+            return Err(Stage::Validate);
         }
-        let mut d = png::Decoder::new_with_limits(Cursor::new(b), png::Limits { bytes: c.bytes });
-        d.set_transformations(png::Transformations::EXPAND);
-        let info = d.read_header_info().map_err(|_| D)?;
+        let limits = png::Limits {
+            bytes: c.max_decoded_bytes,
+        };
+        let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let info = decoder.read_header_info().map_err(|_| Stage::Decode)?;
         let (w, h) = (info.width, info.height);
-        if w > c.edge || h > c.edge || u64::from(w).saturating_mul(h.into()) > c.pixels {
-            return Err(V);
+        if w > c.max_image_edge
+            || h > c.max_image_edge
+            || u64::from(w).saturating_mul(h.into()) > c.max_image_pixels
+        {
+            return Err(Stage::Validate);
         }
-        let mut r = d.read_info().map_err(|_| D)?;
-        let n = r.output_buffer_size().filter(|n| *n <= c.bytes).ok_or(V)?;
-        let mut bytes = vec![0; n];
-        let frame = r.next_frame(&mut bytes).map_err(|_| D)?;
-        r.finish().map_err(|_| D)?;
+        let mut reader = decoder.read_info().map_err(|_| Stage::Decode)?;
+        let len = reader
+            .output_buffer_size()
+            .filter(|n| *n <= c.max_decoded_bytes)
+            .ok_or(Stage::Validate)?;
+        let mut out = vec![0; len];
+        let frame = reader.next_frame(&mut out).map_err(|_| Stage::Decode)?;
+        reader.finish().map_err(|_| Stage::Decode)?;
+        let color = match frame.color_type {
+            png::ColorType::Grayscale => ColorType::Gray,
+            png::ColorType::GrayscaleAlpha => ColorType::GrayAlpha,
+            png::ColorType::Rgb => ColorType::Rgb,
+            png::ColorType::Rgba => ColorType::Rgba,
+            // EXPAND turns palettes into RGB or RGBA.
+            png::ColorType::Indexed => return Err(Stage::Decode),
+        };
+        let depth = match frame.bit_depth {
+            png::BitDepth::Sixteen => BitDepth::Sixteen,
+            // EXPAND widens 1, 2 and 4 bits to 8.
+            _ => BitDepth::Eight,
+        };
+        out.truncate(frame.buffer_size());
         Ok(Image {
             size: [w, h],
-            color: frame.color_type,
-            depth: frame.bit_depth,
-            srgb: r.info().srgb.is_some(),
-            bytes,
+            color,
+            depth,
+            srgb: reader.info().srgb.is_some(),
+            bytes: out,
         })
     }
 }
-/// Unparsed font data for the UI.
-#[derive(Debug)]
+
+/// Unparsed font data for the UI, which does its own parsing (DECISIONS #1).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontBytes(pub Vec<u8>);
-/// SFNT loader.
-#[derive(Debug)]
+
+/// TrueType and OpenType files, recognized by their SFNT version tag.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Font;
+
+fn sfnt(header: &[u8]) -> bool {
+    [b"OTTO", b"\0\x01\0\0", b"true"]
+        .iter()
+        .any(|tag| header.starts_with(*tag))
+}
+
 impl Loader for Font {
     type Output = FontBytes;
-    fn accepts(&self, e: &str, b: &[u8]) -> bool {
-        matches!(e, "ttf" | "otf") || sfnt(b)
+
+    fn extensions(&self) -> &[&str] {
+        &["ttf", "otf"]
     }
-    fn decode(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<FontBytes, Stage> {
-        if b.len() > cx.1.file.min(cx.1.bytes) {
-            return Err(V);
+
+    fn sniff(&self, header: &[u8]) -> bool {
+        sfnt(header)
+    }
+
+    fn decode(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<FontBytes, Stage> {
+        let c = cx.config();
+        if bytes.len() > c.max_file_bytes.min(c.max_decoded_bytes) {
+            return Err(Stage::Validate);
         }
-        if !sfnt(b) || b.len() < 12 {
-            return Err(D);
+        // The SFNT header is 12 bytes: the version tag and the table directory's size.
+        if !sfnt(bytes) || bytes.len() < 12 {
+            return Err(Stage::Decode);
         }
-        Ok(FontBytes(b.to_vec()))
+        Ok(FontBytes(bytes.to_vec()))
     }
 }
-fn sfnt(b: &[u8]) -> bool {
-    b.starts_with(b"OTTO") || b.starts_with(&[0, 1, 0, 0])
-}
-/// Triangle primitive.
-#[derive(Debug)]
+
+/// One triangle-list primitive. Optional attributes are empty when absent, otherwise as long
+/// as `positions`.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshData {
-    /// XYZ.
+    /// Positions.
     pub positions: Vec<[f32; 3]>,
-    /// Optional normals.
+    /// Normals.
     pub normals: Vec<[f32; 3]>,
-    /// Tangents with handedness.
+    /// Tangents; `w` is the bitangent sign.
     pub tangents: Vec<[f32; 4]>,
-    /// First UV set.
+    /// First texture coordinate set (`TEXCOORD_0`), normalized integers converted.
     pub uv: Vec<[f32; 2]>,
-    /// First RGBA set.
+    /// First color set (`COLOR_0`) as linear RGBA.
     pub colors: Vec<[f32; 4]>,
-    /// Triangle list.
+    /// Triangle list, every index below `positions.len()`.
     pub indices: Vec<u32>,
-    /// Material index.
+    /// Index into [`GltfScene::materials`]; `None` for the default material.
     pub material: Option<usize>,
 }
-/// Metallic roughness workflow.
-#[derive(Debug)]
+
+/// Texture references of a [`Material`], resolved to paths of [`GltfScene::images`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialTextures {
+    /// sRGB base color.
+    pub base_color: Option<Path>,
+    /// Linear metallic (blue) and roughness (green).
+    pub metallic_roughness: Option<Path>,
+    /// Tangent-space normal map.
+    pub normal: Option<Path>,
+    /// Ambient occlusion (red).
+    pub occlusion: Option<Path>,
+    /// sRGB emissive color.
+    pub emissive: Option<Path>,
+}
+
+/// A metallic-roughness material.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Material {
-    /// Linear base color.
+    /// Linear base color factor.
     pub color: [f32; 4],
     /// Metallic factor.
     pub metallic: f32,
     /// Roughness factor.
     pub roughness: f32,
-    /// Base color, metallic-roughness, normal, occlusion and emissive maps.
-    pub textures: [Option<Path>; 5],
+    /// Texture maps.
+    pub textures: MaterialTextures,
 }
-/// Local scene node.
-#[derive(Debug)]
+
+/// A node of the scene tree.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// Column-major transform.
+    /// Local transform, column-major.
     pub matrix: [[f32; 4]; 4],
-    /// Mesh group.
+    /// Index into [`GltfScene::meshes`].
     pub mesh: Option<usize>,
-    /// Ordered child indices.
+    /// Indices into [`GltfScene::nodes`], in document order.
     pub children: Vec<usize>,
 }
-/// Scene in document order.
-#[derive(Debug)]
+
+/// A static glTF scene in document order. The node graph is a forest within `max_depth`.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GltfScene {
-    /// Mesh groups.
+    /// Meshes, each a list of primitives.
     pub meshes: Vec<Vec<MeshData>>,
-    /// Surface definitions.
+    /// Materials.
     pub materials: Vec<Material>,
-    /// Tree storage.
+    /// Every node.
     pub nodes: Vec<Node>,
-    /// Default scene roots.
+    /// Root nodes of the default scene, or of the first scene.
     pub roots: Vec<usize>,
-    /// Independent image requests.
+    /// Images, to be requested as their own assets.
     pub images: Vec<Path>,
 }
-/// Static glTF 2.0 triangles.
-#[derive(Debug)]
+
+/// glTF 2.0, `.gltf` with external buffers and `.glb`: static triangle meshes, the node
+/// tree and metallic-roughness materials.
+///
+/// Rejected with [`Stage::Validate`]: required extensions, sparse accessors, data URIs,
+/// images stored in buffer views, skinning attributes, non-triangle modes and attribute
+/// types outside the specification's table (planned for M2).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Gltf;
-fn parse(b: &[u8], c: &ServerConfig) -> Result<gltf::Gltf, Stage> {
-    if b.len() > c.file || b.len() > c.bytes {
-        return Err(V);
+
+/// Resolve a relative URI reference: percent-decoded, then validated as a virtual path.
+fn uri(base: &Path, reference: &str) -> Result<Path, Stage> {
+    if reference.len() > MAX_PATH_LEN {
+        return Err(Stage::Validate);
     }
-    let mut g = gltf::Gltf::from_slice_without_validation(b).map_err(|_| D)?;
+    let mut out = Vec::with_capacity(reference.len());
+    let mut bytes = reference.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = |b: Option<u8>| char::from(b.unwrap_or_default()).to_digit(16);
+            let (hi, lo) = (hex(bytes.next()), hex(bytes.next()));
+            let (hi, lo) = hi.zip(lo).ok_or(Stage::Validate)?;
+            out.push(u8::try_from(hi << 4 | lo).map_err(|_| Stage::Validate)?);
+        } else {
+            out.push(b)
+        }
+    }
+    base.sibling(std::str::from_utf8(&out).map_err(|_| Stage::Validate)?)
+}
+
+fn parse(bytes: &[u8], c: &ServerConfig) -> Result<gltf::Gltf, Stage> {
+    if bytes.len() > c.max_file_bytes || bytes.len() > c.max_decoded_bytes {
+        return Err(Stage::Validate);
+    }
+    let mut g = gltf::Gltf::from_slice_without_validation(bytes).map_err(|_| Stage::Decode)?;
     // gltf-json 1.4 indexes POSITION while validating its extrema.
     let root = g.document.into_json();
+    // Checked before the crate's validation, which reports unknown extensions as malformed.
+    if root.asset.version != "2.0" || !root.extensions_required.is_empty() {
+        return Err(Stage::Validate);
+    }
     for primitive in root.meshes.iter().flat_map(|m| &m.primitives) {
         if primitive
             .attributes
             .values()
             .any(|a| a.value() >= root.accessors.len())
         {
-            return Err(V);
+            return Err(Stage::Validate);
         }
     }
-    g.document = gltf::Document::from_json(root).map_err(|_| D)?;
-    if g.as_json().asset.version != "2.0" || g.extensions_required().next().is_some() {
-        return Err(V);
-    }
+    g.document = gltf::Document::from_json(root).map_err(|_| Stage::Decode)?;
     Ok(g)
 }
+
 impl Loader for Gltf {
     type Output = GltfScene;
-    fn accepts(&self, e: &str, b: &[u8]) -> bool {
-        matches!(e, "gltf" | "glb") || b.starts_with(b"glTF")
+
+    fn extensions(&self) -> &[&str] {
+        &["gltf", "glb"]
     }
-    fn dependencies(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<Vec<Path>, Stage> {
-        let g = parse(b, cx.1)?;
+
+    fn sniff(&self, header: &[u8]) -> bool {
+        header.starts_with(b"glTF")
+    }
+
+    fn dependencies(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Vec<Path>, Stage> {
+        let c = cx.config();
+        let g = parse(bytes, c)?;
         let mut names = vec![];
-        let mut left = cx.1.bytes;
-        for buf in g.buffers() {
-            left = left.checked_sub(buf.length()).ok_or(V)?;
-            if let gltf::buffer::Source::Uri(s) = buf.source() {
-                if names.len() >= cx.1.references {
-                    return Err(V);
+        let mut left = c.max_decoded_bytes;
+        for buffer in g.buffers() {
+            left = left.checked_sub(buffer.length()).ok_or(Stage::Validate)?;
+            if let gltf::buffer::Source::Uri(s) = buffer.source() {
+                if names.len() >= c.max_references {
+                    return Err(Stage::Validate);
                 }
-                names.push(cx.0.sibling(s)?)
+                names.push(uri(cx.path(), s)?)
             }
         }
         Ok(names)
     }
-    fn decode(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<GltfScene, Stage> {
-        let c = cx.1;
-        let g = parse(b, c)?;
-        let mut ext = cx.2.iter();
+
+    fn decode(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<GltfScene, Stage> {
+        use Stage::Validate as V;
+        let c = cx.config();
+        let g = parse(bytes, c)?;
+        let mut external = cx.inputs().iter();
         let mut buffers = vec![];
-        for buf in g.buffers() {
-            let bytes = match buf.source() {
+        for buffer in g.buffers() {
+            let data = match buffer.source() {
                 gltf::buffer::Source::Bin => g.blob.as_ref(),
-                _ => ext.next(),
+                gltf::buffer::Source::Uri(_) => external.next(),
             }
             .ok_or(V)?;
-            buffers.push(bytes.get(..buf.length()).ok_or(V)?);
+            buffers.push(data.get(..buffer.length()).ok_or(V)?);
         }
         for view in g.views() {
             if view.offset().checked_add(view.length()).ok_or(V)? > view.buffer().length() {
@@ -211,34 +368,34 @@ impl Loader for Gltf {
         }
         let mut images = vec![];
         for image in g.images() {
-            let gltf::image::Source::Uri { uri, .. } = image.source() else {
+            let gltf::image::Source::Uri { uri: reference, .. } = image.source() else {
                 return Err(V);
             };
-            if images.len() >= c.references {
+            if images.len() >= c.max_references {
                 return Err(V);
             }
-            images.push(cx.0.sibling(uri)?);
+            images.push(uri(cx.path(), reference)?);
         }
+        let image = |t: Option<gltf::texture::Texture<'_>>| -> Result<Option<Path>, Stage> {
+            t.map(|t| images.get(t.source().index()).cloned().ok_or(V))
+                .transpose()
+        };
         let mut materials = vec![];
         for m in g.materials() {
-            let p = m.pbr_metallic_roughness();
-            let mut textures: [Option<Path>; 5] = Default::default();
-            for (slot, t) in textures.iter_mut().zip([
-                p.base_color_texture().map(|x| x.texture()),
-                p.metallic_roughness_texture().map(|x| x.texture()),
-                m.normal_texture().map(|x| x.texture()),
-                m.occlusion_texture().map(|x| x.texture()),
-                m.emissive_texture().map(|x| x.texture()),
-            ]) {
-                if let Some(t) = t {
-                    *slot = Some(images.get(t.source().index()).ok_or(V)?.clone())
-                }
-            }
+            let pbr = m.pbr_metallic_roughness();
             materials.push(Material {
-                color: p.base_color_factor(),
-                metallic: p.metallic_factor(),
-                roughness: p.roughness_factor(),
-                textures,
+                color: pbr.base_color_factor(),
+                metallic: pbr.metallic_factor(),
+                roughness: pbr.roughness_factor(),
+                textures: MaterialTextures {
+                    base_color: image(pbr.base_color_texture().map(|x| x.texture()))?,
+                    metallic_roughness: image(
+                        pbr.metallic_roughness_texture().map(|x| x.texture()),
+                    )?,
+                    normal: image(m.normal_texture().map(|x| x.texture()))?,
+                    occlusion: image(m.occlusion_texture().map(|x| x.texture()))?,
+                    emissive: image(m.emissive_texture().map(|x| x.texture()))?,
+                },
             })
         }
         let nodes: Vec<_> = g
@@ -249,6 +406,8 @@ impl Loader for Gltf {
                 children: n.children().map(|x| x.index()).collect(),
             })
             .collect();
+        // A forest: one parent per node, then every chain to a root within max_depth, which
+        // also rules out cycles.
         let mut parents = vec![None; nodes.len()];
         for (i, n) in nodes.iter().enumerate() {
             for &child in &n.children {
@@ -259,7 +418,7 @@ impl Loader for Gltf {
         }
         for i in 0..nodes.len() {
             let mut cur = Some(i);
-            let mut depth = c.depth.min(nodes.len());
+            let mut depth = c.max_depth.min(nodes.len());
             while let Some(j) = cur {
                 depth = depth.checked_sub(1).ok_or(V)?;
                 cur = *parents.get(j).ok_or(V)?
@@ -270,7 +429,8 @@ impl Loader for Gltf {
             .or_else(|| g.scenes().next())
             .map(|s| s.nodes().map(|n| n.index()).collect())
             .unwrap_or_default();
-        let (mut vertices, mut indices, mut bytes) = (c.vertices, c.indices, c.bytes);
+        let (mut vertices, mut indices, mut budget) =
+            (c.max_vertices, c.max_indices, c.max_decoded_bytes);
         let mut meshes = vec![];
         for mesh in g.meshes() {
             let mut group = vec![];
@@ -286,7 +446,8 @@ impl Loader for Gltf {
                 let k = p.indices().map_or(n, |a| a.count());
                 vertices = vertices.checked_sub(n).ok_or(V)?;
                 indices = indices.checked_sub(k).ok_or(V)?;
-                bytes = bytes
+                // Worst case per vertex: position, normal, tangent, uv and color as f32.
+                budget = budget
                     .checked_sub(n.checked_mul(64).ok_or(V)?)
                     .and_then(|x| x.checked_sub(k.checked_mul(4)?))
                     .ok_or(V)?;
@@ -351,11 +512,11 @@ impl Loader for Gltf {
             meshes.push(group)
         }
         Ok(GltfScene {
-            images,
-            materials,
             meshes,
+            materials,
             nodes,
             roots,
+            images,
         })
     }
 }

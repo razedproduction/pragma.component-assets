@@ -148,3 +148,58 @@ fn overlays() {
             .is_err()
     );
 }
+
+#[test]
+fn incomplete_dependency_and_cache_hit() {
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let e = Executor::new(&pool, AsyncConfig::default()).unwrap();
+    let mut mem = MemorySource::default();
+    mem.0.insert(
+        Path::new("/a.gltf").unwrap(),
+        br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"missing.bin","byteLength":4}]}"#.to_vec(),
+    );
+    let mut v = Vfs::default();
+    v.mount(0, mem);
+    let mut server = AssetServer::new(
+        e,
+        v,
+        ServerConfig {
+            capacity: 1,
+            ..Default::default()
+        },
+    );
+    builtins(&mut server);
+    let h = server.load::<GltfScene>("/a.gltf").unwrap();
+    assert!(server.load::<Image>("/a.gltf").is_err());
+    assert!(server.load::<GltfScene>("/a.gltf").is_err());
+    let batch = wait(|| server.poll_completed());
+    let result = &batch[0];
+    assert_eq!(result.id(), h.id());
+    assert_eq!(result.hash(), None);
+    assert_eq!(
+        result.error(),
+        Some(&AssetError("/missing.bin".into(), Stage::Read))
+    );
+    let cached = server.load::<GltfScene>("/a.gltf").unwrap();
+    assert_eq!(cached.id(), 2);
+    assert_eq!(server.poll_completed()[0].id(), cached.id());
+}
+
+#[test]
+fn hostile_names() {
+    for name in [
+        "C:/x",
+        "//host/share",
+        "/../x",
+        "/a/../../x",
+        "/a\\b",
+        "/x:stream",
+        "/CON.txt",
+        "/a/%2e%2e",
+    ] {
+        assert!(Path::new(name).is_err(), "{name}");
+    }
+    let p = Path::new("/a//./model.gltf").unwrap();
+    assert_eq!(p.sibling("a.png").unwrap().name(), "/a/a.png");
+    assert!(p.sibling("/root.png").is_err());
+}

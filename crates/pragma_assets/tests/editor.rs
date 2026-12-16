@@ -1,0 +1,113 @@
+//! Editor integration.
+use pragma_assets::*;
+use pragma_core::{
+    jobs::{PoolConfig, ThreadPool},
+    tasks::{AsyncConfig, Executor},
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+fn wait(mut poll: impl FnMut() -> Vec<Completion>) -> Vec<Completion> {
+    let start = Instant::now();
+    loop {
+        let events = poll();
+        if !events.is_empty() {
+            return events;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::yield_now()
+    }
+}
+#[test]
+fn publication() {
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let e = Executor::new(&pool, AsyncConfig::default()).unwrap();
+    let root = std::env::temp_dir().join(format!("editor_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("a.ttf");
+    fs::write(&file, b"OTTO00000000").unwrap();
+    let mut v = Vfs::default();
+    v.mount(0, DirectorySource(root.clone()));
+    let mut s = AssetServer::new(
+        e,
+        v,
+        ServerConfig {
+            interval: Duration::ZERO,
+            ..Default::default()
+        },
+    );
+    builtins(&mut s);
+    let h = s.load::<FontBytes>("/a.ttf").unwrap();
+    let second = s.load::<FontBytes>("/./a.ttf").unwrap();
+    assert_eq!(h.count(), 2);
+    let weak = h.downgrade();
+    let batch = wait(|| s.poll_completed());
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[1].id(), second.id());
+    assert!(s.get(&h).is_none());
+    s.apply(&batch[0]);
+    let old = s.get(&h).unwrap();
+    for (data, failed) in [("bad", true), ("OTTO1111111111", false)] {
+        fs::write(&file, data).unwrap();
+        let events = wait(|| s.poll_reloads());
+        assert_eq!(events[0].error().is_some(), failed);
+        s.apply(&events[0]);
+        assert_eq!(s.get(&h).unwrap().0 == old.0, failed)
+    }
+    drop((h, second));
+    assert!(weak.upgrade().is_none());
+    fs::remove_dir_all(root).unwrap()
+}
+#[test]
+fn limits() {
+    let c = ServerConfig {
+        bytes: 1,
+        ..Default::default()
+    };
+    let p = Path::new("/x").unwrap();
+    assert!(Font.decode(b"OTTO00000000", &LoadCx(&p, &c, &[])).is_err());
+}
+#[test]
+#[ignore = "Khronos Box, BoxTextured and image-png checkout under target/samples"]
+fn samples() {
+    let root = std::path::Path::new("../../target/samples");
+    let c = ServerConfig::default();
+    let p = Path::new("/x").unwrap();
+    let cx = LoadCx(&p, &c, &[]);
+    for name in ["Box.glb", "BoxTextured.gltf"] {
+        let data = fs::read(root.join(name)).unwrap();
+        let deps: Vec<_> = Gltf
+            .dependencies(&data, &cx)
+            .unwrap()
+            .iter()
+            .map(|x| fs::read(root.join(x.name().trim_start_matches('/'))).unwrap())
+            .collect();
+        let scene = Gltf.decode(&data, &LoadCx(&p, &c, &deps)).unwrap();
+        assert_eq!(scene.meshes[0][0].indices.len(), 36);
+        for path in scene.images {
+            Png.decode(
+                &fs::read(root.join(path.name().trim_start_matches('/'))).unwrap(),
+                &cx,
+            )
+            .unwrap();
+        }
+    }
+    let mut count = 0;
+    for entry in fs::read_dir(root.join("suite/tests/pngsuite")).unwrap() {
+        let f = entry.unwrap();
+        if f.file_name().to_string_lossy().starts_with("basn")
+            && f.path().extension().unwrap() == "png"
+        {
+            let b = fs::read(f.path()).unwrap();
+            Png.decode(&b, &cx).unwrap();
+            assert!(
+                Png.decode(&b, &LoadCx(&p, &ServerConfig { edge: 1, ..c }, &[]))
+                    .is_err()
+            );
+            count += 1
+        }
+    }
+    assert!(count >= 15);
+    println!("{count} PNGs")
+}

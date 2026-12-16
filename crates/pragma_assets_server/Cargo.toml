@@ -17,3 +17,7 @@ pragma_assets_vfs.workspace = true
 
 [lints]
 workspace = true
+[dependencies.pragma_core]
+workspace=true
+[dependencies.blake3]
+workspace=true

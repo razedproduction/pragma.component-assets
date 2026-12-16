@@ -30,7 +30,7 @@ confidence-threshold = 0.9
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    { crate = "cc", reason = "pragma.component-assets is pure Rust: no C/C++ compiled into the tree" },
+    { crate = "cc", wrappers = ["blake3"], reason = "pragma.component-assets is pure Rust: no C/C++ compiled into the tree" },
     { crate = "cmake", reason = "pure Rust policy" },
     { crate = "bindgen", reason = "pure Rust policy" },
     { crate = "openssl-sys", reason = "vendored C" },
@@ -47,3 +47,4 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+

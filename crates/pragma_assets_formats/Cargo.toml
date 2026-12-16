@@ -16,3 +16,8 @@ pragma_assets_core.workspace = true
 
 [lints]
 workspace = true
+[dependencies.png]
+workspace=true
+[dependencies.gltf]
+workspace=true
+

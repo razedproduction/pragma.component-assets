@@ -32,7 +32,7 @@ through the host's next frame input. Only the frame consumer calls `apply`.
 use pragma_assets::*;
 
 let mut vfs = Vfs::default();
-vfs.mount(0, DirectorySource(project_dir));
+vfs.mount(0, DirectorySource::new(project_dir));
 let mut server = AssetServer::new(executor.clone(), vfs, ServerConfig::default());
 builtins(&mut server);
 let model = server.load::<GltfScene>("/models/crate.gltf")?;

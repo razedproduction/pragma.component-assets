@@ -55,11 +55,13 @@ registration order for ties. Fall through on absence only. Merge listings by vis
 and sort them. Memory and directory sources share these semantics. Keep filesystem work,
 including metadata checks, off the caller thread.
 
-Select a loader by requested type, extension and bounded magic-byte inspection. Report
-ambiguous or incompatible input as a typed error. The loader contract is
-`decode(bytes, cx) -> Result<T, AssetError>`. Resolve required external glTF buffers through
-the context before completing mesh validation. Suspend and resume work when inputs are missing
-so a single worker never waits on another job. Texture references can carry independent
+Select a loader by requested type: a single loader whose magic bytes match the first
+32 bytes wins, otherwise a single loader listing the extension. Report ambiguous or
+incompatible input as a typed error. A loader works in two synchronous stages separated by
+asynchronous reads (DECISIONS #13): `dependencies(bytes, cx)` names the required inputs,
+the server reads them within the limits, and `decode(bytes, cx)` receives them through
+`LoadCx::inputs`. Loaders return a `Stage`; the server attaches the requested path and the
+failing input to the `AssetError`. A single worker therefore never waits on another job. Texture references can carry independent
 handles. Preserve document order for dependency requests and keep worker scheduling out of
 the caller's ID sequence.
 

@@ -10,7 +10,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
-| M0 | 0.0.1 | Repository foundation and design | 🚧 |
+| M0 | 0.0.1 | Repository foundation and design | ✅ |
 | M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | 📋 |
 | M2 | 0.2.0 | Dependencies and lifetimes: the dependency graph, cascaded reloads, unloading and budgets, cancellation and priorities; JPEG, HDR, KTX2 (uncompressed and BC), font collections | 📋 |
 | M3 | 0.3.0 | Asset database for tools: stable ids in `.meta` files, import settings, renames and moves, dependency queries, change events for the editor | 📋 |
@@ -26,10 +26,10 @@ module `pragma_engine_assets` lives in pragma.engine.
 ## M0 — Foundation and design
 
 - [x] README, DECISIONS #1–#11, roadmap
-- [ ] Workspace and CI with the siblings' rules; crates `pragma_assets_core` (paths, ids,
+- [x] Workspace and CI with the siblings' rules; crates `pragma_assets_core` (paths, ids,
       handles, errors, limits; layer 0), `pragma_assets_vfs` (1), `pragma_assets_server` (2),
       `pragma_assets_formats` (decoders; 2), the facade `pragma_assets` (3)
-- [ ] Architecture document: the request lifecycle, handles and lifetimes, the loader contract,
+- [x] [Architecture document](architecture.md): the request lifecycle, handles and lifetimes, the loader contract,
       the VFS, determinism and replay
 
 ## M1 — Editor slice (0.1.0)

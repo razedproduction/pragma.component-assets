@@ -10,9 +10,10 @@ loads once per frame, so every load enters a frame as data and can be replayed.
 
 ## Status
 
-**0.0.1: design (M0).** The first milestone is the editor slice of the ecosystem's editor-first
-plan (pragma.engine `docs/roadmap.md`, stage E4) and covers the runtime's requirement AS1. See
-the [roadmap](docs/roadmap.md).
+**0.0.1 (M0) complete.** The workspace contains five empty library crates and CI.
+The behavior and API below describe the planned M1 editor slice for pragma.engine E4
+and [runtime AS1](https://github.com/razedproduction/pragma.component-assets/issues/1).
+See the [architecture](docs/architecture.md) and [local checks](CONTRIBUTING.md).
 
 ## Place in the stack
 

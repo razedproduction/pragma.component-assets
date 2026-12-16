@@ -1,0 +1,23 @@
+[package]
+name = "pragma_assets_formats"
+description = "Decoders for neutral image, mesh, scene and font data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+pragma_assets_core.workspace = true
+
+[lints]
+workspace = true
+[dependencies.png]
+workspace=true
+[dependencies.gltf]
+workspace=true
+

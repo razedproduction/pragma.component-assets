@@ -10,8 +10,8 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 
 | Milestone | Version | Essence | Status |
 |---|---|---|---|
-| M0 | 0.0.1 | Repository foundation and design | 🚧 |
-| M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | 📋 |
+| M0 | 0.0.1 | Repository foundation and design | ✅ |
+| M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | 🚧 |
 | M2 | 0.2.0 | Dependencies and lifetimes: the dependency graph, cascaded reloads, unloading and budgets, cancellation and priorities; JPEG, HDR, KTX2 (uncompressed and BC), font collections | 📋 |
 | M3 | 0.3.0 | Asset database for tools: stable ids in `.meta` files, import settings, renames and moves, dependency queries, change events for the editor | 📋 |
 | M4 | 0.4.0 | Cooking and packs: processed formats, texture compression, a content-addressed cache, pack archives mounted in the VFS, the player loading packs | 📋 |
@@ -26,40 +26,117 @@ module `pragma_engine_assets` lives in pragma.engine.
 ## M0 — Foundation and design
 
 - [x] README, DECISIONS #1–#11, roadmap
-- [ ] Workspace and CI with the siblings' rules; crates `pragma_assets_core` (paths, ids,
+- [x] Workspace and CI with the siblings' rules; crates `pragma_assets_core` (paths, ids,
       handles, errors, limits; layer 0), `pragma_assets_vfs` (1), `pragma_assets_server` (2),
       `pragma_assets_formats` (decoders; 2), the facade `pragma_assets` (3)
-- [ ] Architecture document: the request lifecycle, handles and lifetimes, the loader contract,
+- [x] [Architecture document](architecture.md): the request lifecycle, handles and lifetimes, the loader contract,
       the VFS, determinism and replay
+
+### M0 review notes (2026-12-16)
+
+- [Changes from the design baseline](https://github.com/razedproduction/pragma.component-assets/compare/2b50aea...cc9e45a)
+  include the five-crate workspace, layer and purity checks, CI and the architecture.
+  A follow-up aligned [contribution rules](../CONTRIBUTING.md) and the changelog with
+  sibling components. Formatting and the workspace audit passed again.
+  The crates expose no API yet. Runtime AS1 remains in M1.
+- Windows checks passed for formatting, Clippy, tests and docs (including MSRV tests
+  and docs), the workspace audit and cargo-deny. There were zero tests and zero
+  unsafe blocks. Cargo-deny warned about unused license allowances.
+  Linux was cross-checked with cargo check only. Native Linux and hosted CI were
+  unverified at handoff.
+- Before M1, review [the architecture](architecture.md). Can both layer-2 crates
+  share the loader contract through core? Does each accepted request keep its own
+  ID when work is shared? Check how incomplete reads affect the hash under
+  DECISIONS #2 and which frame receives each completion during replay.
 
 ## M1 — Editor slice (0.1.0)
 
 Stage E4 of the editor-first plan; runtime AS1.
 
-- [ ] Paths: normalization, validation, no escape from a mount (DECISIONS #4)
-- [ ] VFS: mounts with priorities; `DirectorySource`, `MemorySource`; read, list, metadata on the
+- [x] Paths: normalization, validation, no escape from a mount (DECISIONS #4, #13)
+- [x] VFS: mounts with priorities; `DirectorySource`, `MemorySource`; read, list, metadata on the
       executor's blocking pool
-- [ ] `AssetServer`: `load::<T>(path)` → `Handle<T>` with a `RequestId` in request order;
+- [x] `AssetServer`: `load::<T>(path)` → `Handle<T>` with a `RequestId` in request order;
       deduplication of the same path; `poll_completed` (data, ordered by id, never blocking);
       `get(&handle)`; strong and weak handles with reference counts
-- [ ] Loader registry by extension and magic bytes (DECISIONS #7); `LoadCx` with dependency loads
-- [ ] Decoders: PNG → `Image` (8 and 16 bit, sRGB flag); glTF 2.0 (`.gltf` with external buffers
+- [x] Loader registry by extension and magic bytes (DECISIONS #7, #13); `LoadCx` with dependency loads
+- [x] Decoders: PNG → `Image` (8 and 16 bit, sRGB flag); glTF 2.0 (`.gltf` with external buffers
       and `.glb`) → `GltfScene` with `MeshData` (positions, normals, tangents, UVs, colors,
       indices), `Material` (metallic-roughness factors and texture references) and the node tree;
       textures as dependency loads; font files → `FontBytes`
-- [ ] Limits in `ServerConfig` for every decoder (DECISIONS #8); typed `AssetError` with the path
+- [x] Limits in `ServerConfig` for every decoder (DECISIONS #8); typed `AssetError` with the path
       and the stage (read, decode, validate)
-- [ ] Content hash (BLAKE3) on every completion
-- [ ] Hot reload by polling (DECISIONS #6): watched files of loaded assets, `poll_reloads` as data,
+- [x] Content hash (BLAKE3) on every completion
+- [x] Hot reload by polling (DECISIONS #6): watched files of loaded assets, `poll_reloads` as data,
       the previous version kept on a failed reload
-- [ ] `assets_sim`: a fixed project from memory and from a directory; the hash of completions
+- [x] `assets_sim`: a fixed project from memory and from a directory; the hash of completions
       equal on 1 and N workers when applied by request id
-- [ ] Tests: path validation against an oracle (proptest); dedup and reference counts; a failed
+- [x] Tests: path validation against an oracle (proptest); dedup and reference counts; a failed
       reload keeps the old data; limits reject oversized inputs; decoders on the glTF sample models
       and the PNG suite
 
 **Done when:** pragma.engine's `sandbox` loads a glTF model with PNG textures from a project
 directory without stalling a frame, and editing the PNG on disk updates it within a second.
+
+### M1 review notes (2026-12-16)
+
+- [bb1e0c3 through d860444](https://github.com/razedproduction/pragma.component-assets/compare/bb1e0c3...d860444)
+  introduces the five public crates' first API. Core owns the loader trait. Each accepted
+  request gets an ID, including duplicates. Completion and publication are distinct.
+  Hashes frame each source with a little-endian u64 length. A missing required read
+  leaves the digest unavailable. Textures have their own caller-ordered IDs.
+- Windows passed fmt, strict all-target Clippy, workspace tests, rustdoc, 1.88 targets
+  and doctests, audit (zero unsafe), deny and assets_sim. One recorded frame-2 batch
+  of three requests matched on directory and memory mounts with one and four workers.
+  Fixtures passed for Khronos Box GLB and BoxTextured glTF plus 15 baseline PNGSuite
+  files (image-png 6f79aaa). Native Linux and hosted CI remain unverified.
+- Review containment under concurrent directory swaps. Canonicalization rejects static
+  escapes but assumes the host controls directory topology during open. Mounts overlay
+  the virtual root. The loader contract separates direct buffer discovery from decode.
+  Texture loads use the facade or host after scene publication. Buffer-only edits are
+  not separate watcher targets. The watcher probes up to 16 new slots per poll.
+- Review budget accounting for parser temporaries, node/material storage and concurrent
+  jobs. The static triangle subset excludes sparse accessors, embedded images, data URIs,
+  required extensions and percent-encoded names. No general replay scheduler or fuzz
+  campaign was exercised. Should the host schedule all image handles automatically,
+  and should incomplete dependency reads identify the failed input separately?
+
+- [Engine sandbox c0c145d](https://github.com/razedproduction/pragma.engine/commit/c0c145d7230778e9102fde83668dc53724cae0c1)
+  pins d860444. The test-only follow-up 7f131cd covers incomplete hashes and hostile names.
+  In a Windows debug capture, BoxTextured reached the renderer on frame 3 and the edited
+  PNG on frame 6. The readback of capture 7 showed the replacement after 537 ms. No
+  skips or faults in 12 frames. With the demo writer saturated, readback exceeded a
+  second although the renderer command took 351 ms from edit. See the E4 record.
+
+### M1 gap closure (2026-12-16)
+
+- [128865f through eb7c621](https://github.com/razedproduction/pragma.component-assets/compare/128865f...eb7c621)
+  closes the four open M1 items. Breaking for every crate (DECISIONS #13). `AssetError` is
+  a struct with the requested name, the stage and the failing input, plus `Display` and
+  `Error`. `LoadCx`, handles, `Vfs` and sources have named fields and constructors.
+  `ServerConfig` fields are `max_*`, and the per-poll probe budget is configurable.
+  Loaders declare extensions and an optional sniff. The server picks one sniffing loader,
+  else one by extension. `Image` uses its own `ColorType` and `BitDepth`. Materials name
+  their five maps. glTF URIs are percent-decoded. Required extensions were reported as
+  `Decode` by the gltf crate's validation and are now `Validate` before it.
+- Tests added: a token-oracle proptest for normalization, loader selection and ambiguity,
+  a junction escape on Windows (a symlink on Unix), and generated PNG, font, glTF and GLB
+  inputs with fifteen schema and limit violations. Windows passed fmt, strict Clippy,
+  workspace tests, rustdoc, 1.88 all-target and doc tests, audit, deny, assets_sim on one
+  and four workers over memory and directory, and the local Box, BoxTextured and 15
+  PNGSuite corpus. Native Linux and hosted CI remain unverified.
+- Engine check with the local checkout through a temporary `--config patch`, nothing
+  committed: the sandbox adapter builds on the new API without `png`, engine tests pass.
+  A debug sandbox run with BoxTextured from a project directory showed the model on
+  frame 3. Replacing the PNG gave a replacement upload command on frame 7, 419 ms after
+  the write, in 400 frames with no skips or faults and one render warning. This times
+  the command, not a capture readback.
+- Deferred to M2 and listed there: data URIs, images in buffer views (most downloaded
+  GLB files embed textures), sparse accessors, skinning attributes. Only Box and
+  BoxTextured from the Khronos sample models were run, the rest of the corpus was not.
+- Review questions: is containment by canonicalization at open time acceptable until
+  handle-based checks exist? Should embedded GLB textures move into M1 for the editor?
+  Should `ServerConfig` become `#[non_exhaustive]` with a builder before 0.1.0?
 
 ## M2 — Dependencies and lifetimes (0.2.0)
 
@@ -71,6 +148,8 @@ directory without stalling a frame, and editing the PNG on disk updates it withi
 - [ ] Decoders: JPEG (`zune-jpeg`), Radiance HDR, KTX2 with uncompressed and BC payloads (no
       Basis Universal transcoding), glTF extensions used by the renderer (texture transform,
       emissive strength), font collections
+- [ ] glTF beyond the M1 static subset: data URIs, images in buffer views (textures embedded
+      in `.glb`), sparse accessors, skinning attributes for animation
 - [ ] Load statistics in a report (bytes read, decode time, failures by stage)
 
 ## M3 — Asset database for tools (0.3.0)

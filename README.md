@@ -10,9 +10,9 @@ loads once per frame, so every load enters a frame as data and can be replayed.
 
 ## Status
 
-**0.0.1: design (M0).** The first milestone is the editor slice of the ecosystem's editor-first
-plan (pragma.engine `docs/roadmap.md`, stage E4) and covers the runtime's requirement AS1. See
-the [roadmap](docs/roadmap.md).
+**0.1.0 (M1) in review.** The editor slice targets pragma.engine E4
+and [runtime AS1](https://github.com/razedproduction/pragma.component-assets/issues/1).
+See the [architecture](docs/architecture.md) and [local checks](CONTRIBUTING.md).
 
 ## Place in the stack
 
@@ -23,22 +23,37 @@ pragma_assets          <- this repository: VFS, server, handles, loaders, decode
 pragma_core            the pool and the executor (all I/O and decoding run there)
 ```
 
-## A sketch (M1)
+## Editor slice
+
+Use an existing pragma.core executor. Retain the returned handles and pass the batch
+through the host's next frame input. Only the frame consumer calls `apply`.
 
 ```rust
-use pragma_assets::{AssetServer, DirectorySource, GltfScene, Handle, ServerConfig, Vfs};
+use pragma_assets::*;
 
-let mut vfs = Vfs::new();
-vfs.mount("/", DirectorySource::new(project_dir)?)?;
-let mut server = AssetServer::new(vfs, executor.clone(), ServerConfig::default())?;
-
-let mesh: Handle<GltfScene> = server.load("/models/crate.gltf")?;   // returns at once, id in request order
-// once per frame, in the engine:
-for done in server.poll_completed() {                                // data: id, result, content hash
-    match done.result { Ok(_) => {}, Err(e) => log_load_error(done.path, e) }
+let mut vfs = Vfs::default();
+vfs.mount(0, DirectorySource::new(project_dir));
+let mut server = AssetServer::new(executor.clone(), vfs, ServerConfig::default());
+builtins(&mut server);
+let model = server.load::<GltfScene>("/models/crate.gltf")?;
+let mut batch = server.poll_completed();
+batch.extend(server.poll_reloads());
+batch.sort_by_key(Completion::id);
+// On the next frame:
+for event in &batch {
+    server.apply(event);
 }
-for reload in server.poll_reloads() { /* applied at the frame boundary */ }
+if let Some(scene) = server.get(&model) {
+    // Request once on publication and retain for subsequent texture reloads.
+    let handles = textures(&mut server, &scene)?;
+}
 ```
+
+Run `cargo run --locked --example assets_sim` for the one- and four-worker comparison.
+The sample corpus test uses an optional local checkout under `target/samples`.
+Place Khronos glTF-Sample-Models 2.0 Box/glTF-Binary/Box.glb and the three files from
+BoxTextured/glTF there. Clone image-rs/image-png as `suite` under that directory.
+Run `cargo test -p pragma_assets --test editor -- --ignored --nocapture`.
 
 ## Design
 

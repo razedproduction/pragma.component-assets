@@ -1,0 +1,18 @@
+# Workspace layers. A crate may depend only on crates of a strictly lower layer.
+# Exceptions go into [allow], each with an entry in DECISIONS.md.
+# Checked by: python tools/audit_workspace.py .
+#
+unsafe_allowed = []
+
+[crates]
+pragma_assets_core = 0
+pragma_assets_vfs = 1
+pragma_assets_server = 2
+pragma_assets_formats = 2
+pragma_assets = 3
+
+[allow]
+
+[unsafe_budget]
+
+[purity.accepted]

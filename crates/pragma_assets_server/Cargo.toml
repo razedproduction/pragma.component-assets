@@ -1,0 +1,19 @@
+[package]
+name = "pragma_assets_server"
+description = "Asset requests, loader registry and hot reload"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+pragma_assets_core.workspace = true
+pragma_assets_vfs.workspace = true
+
+[lints]
+workspace = true

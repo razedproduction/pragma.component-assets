@@ -27,6 +27,9 @@ impl Loader for Png {
     }
     fn decode(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<Image, Stage> {
         let c = cx.1;
+        if b.len() > c.file {
+            return Err(V);
+        }
         let mut d = png::Decoder::new_with_limits(Cursor::new(b), png::Limits { bytes: c.bytes });
         d.set_transformations(png::Transformations::EXPAND);
         let info = d.read_header_info().map_err(|_| D)?;
@@ -60,7 +63,7 @@ impl Loader for Font {
         matches!(e, "ttf" | "otf") || sfnt(b)
     }
     fn decode(&self, b: &[u8], cx: &LoadCx<'_>) -> Result<FontBytes, Stage> {
-        if b.len() > cx.1.bytes {
+        if b.len() > cx.1.file.min(cx.1.bytes) {
             return Err(V);
         }
         if !sfnt(b) || b.len() < 12 {
@@ -133,7 +136,19 @@ fn parse(b: &[u8], c: &ServerConfig) -> Result<gltf::Gltf, Stage> {
     if b.len() > c.file || b.len() > c.bytes {
         return Err(V);
     }
-    let g = gltf::Gltf::from_slice(b).map_err(|_| D)?;
+    let mut g = gltf::Gltf::from_slice_without_validation(b).map_err(|_| D)?;
+    // gltf-json 1.4 indexes POSITION while validating its extrema.
+    let root = g.document.into_json();
+    for primitive in root.meshes.iter().flat_map(|m| &m.primitives) {
+        if primitive
+            .attributes
+            .values()
+            .any(|a| a.value() >= root.accessors.len())
+        {
+            return Err(V);
+        }
+    }
+    g.document = gltf::Document::from_json(root).map_err(|_| D)?;
     if g.as_json().asset.version != "2.0" || g.extensions_required().next().is_some() {
         return Err(V);
     }

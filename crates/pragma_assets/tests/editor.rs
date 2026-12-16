@@ -111,3 +111,40 @@ fn samples() {
     assert!(count >= 15);
     println!("{count} PNGs")
 }
+#[test]
+fn invalid_position_reference() {
+    let p = Path::new("/x").unwrap();
+    let bad=br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":99}}]}]}"#;
+    assert!(
+        Gltf.decode(bad, &LoadCx(&p, &ServerConfig::default(), &[]))
+            .is_err()
+    );
+}
+#[test]
+fn overlays() {
+    let pool = ThreadPool::new(PoolConfig::default().with_workers(1)).unwrap();
+    let e = Executor::new(&pool, AsyncConfig::default()).unwrap();
+    let mut v = Vfs::default();
+    for (priority, name, data) in [(0, "/z", 0), (2, "/z", 1), (2, "/z", 2), (0, "/a", 3)] {
+        let mut m = MemorySource::default();
+        m.0.insert(Path::new(name).unwrap(), vec![data]);
+        v.mount(priority, m)
+    }
+    assert_eq!(
+        v.read(&e, Path::new("/z").unwrap(), 1)
+            .wait()
+            .unwrap()
+            .unwrap(),
+        [1]
+    );
+    assert_eq!(
+        v.list(&e, Path::new("/").unwrap()).wait().unwrap().unwrap(),
+        ["a", "z"]
+    );
+    assert!(
+        v.read(&e, Path::new("/z").unwrap(), 0)
+            .wait()
+            .unwrap()
+            .is_err()
+    );
+}

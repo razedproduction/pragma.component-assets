@@ -32,6 +32,21 @@ module `pragma_engine_assets` lives in pragma.engine.
 - [x] [Architecture document](architecture.md): the request lifecycle, handles and lifetimes, the loader contract,
       the VFS, determinism and replay
 
+### M0 review notes (2026-12-16)
+
+- [Changes from the design baseline](https://github.com/razedproduction/pragma.component-assets/compare/2b50aea...cc9e45a)
+  include the five-crate workspace, layer and purity checks, CI and the architecture.
+  The crates expose no API yet. Runtime AS1 remains in M1.
+- Windows checks passed for formatting, Clippy, tests and docs (including MSRV tests
+  and docs), the workspace audit and cargo-deny. There were zero tests and zero
+  unsafe blocks. Cargo-deny warned about unused license allowances.
+  Linux was cross-checked with cargo check only. Native Linux and hosted CI were
+  unverified at handoff.
+- Before M1, review [the architecture](architecture.md). Can both layer-2 crates
+  share the loader contract through core? Does each accepted request keep its own
+  ID when work is shared? Check how incomplete reads affect the hash under
+  DECISIONS #2 and which frame receives each completion during replay.
+
 ## M1 — Editor slice (0.1.0)
 
 Stage E4 of the editor-first plan; runtime AS1.

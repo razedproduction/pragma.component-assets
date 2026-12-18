@@ -211,7 +211,10 @@ fn gltf_triangle() {
         .unwrap();
     assert_eq!(deps, [path("/m/tri data.bin")]);
     let scene = gltf(TRIANGLE, &triangle_bin([0, 1, 2]), &c).unwrap();
+    assert!(scene.skins.is_empty() && scene.animations.is_empty());
+    assert!(scene.nodes.iter().all(|n| n.skin.is_none()));
     let mesh = &scene.meshes[0][0];
+    assert!(mesh.joints.is_empty() && mesh.weights.is_empty());
     assert_eq!(
         mesh.positions,
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
@@ -231,15 +234,15 @@ fn gltf_triangle() {
     assert_eq!(scene.nodes[1].matrix[3], [1.0, 2.0, 3.0, 1.0]);
 }
 
-#[test]
-fn glb_container() {
-    // The same document with its buffer in the GLB binary chunk.
-    let mut json = TRIANGLE
+fn glb_bytes(document: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = document
         .replace(r#""uri": "tri%20data.bin", "#, "")
         .into_bytes();
     json.resize(json.len().next_multiple_of(4), b' ');
-    let bin = triangle_bin([2, 1, 0]);
-    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let total = 28usize
+        .checked_add(json.len())
+        .and_then(|n| n.checked_add(bin.len()))
+        .unwrap();
     let mut glb = b"glTF".to_vec();
     for word in [2, total, json.len(), 0x4E4F_534A] {
         glb.extend((word as u32).to_le_bytes());
@@ -247,7 +250,13 @@ fn glb_container() {
     glb.extend(&json);
     glb.extend((bin.len() as u32).to_le_bytes());
     glb.extend(0x004E_4942u32.to_le_bytes());
-    glb.extend(&bin);
+    glb.extend(bin);
+    glb
+}
+
+#[test]
+fn glb_container() {
+    let glb = glb_bytes(TRIANGLE, &triangle_bin([2, 1, 0]));
     assert!(Gltf.sniff(&glb));
     let c = ServerConfig::default();
     let p = path("/m/tri.glb");
@@ -393,5 +402,195 @@ fn gltf_rejections() {
         Gltf.decode(TRIANGLE.as_bytes(), &LoadCx::new(&p, &c, &[]))
             .map(|_| ()),
         Err(Stage::Validate)
+    );
+}
+
+// Two joints in reverse hierarchy order, with an animated helper between them.
+fn animated() -> (String, Vec<u8>) {
+    let json = r#"{
+  "asset": {"version": "2.0"},
+  "buffers": [{"uri": "tri%20data.bin", "byteLength": 308}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 36, "byteLength": 24},
+    {"buffer": 0, "byteOffset": 60, "byteLength": 6},
+        {"buffer":0,"byteOffset":68,"byteLength":12},
+        {"buffer":0,"byteOffset":80,"byteLength":12},
+        {"buffer":0,"byteOffset":92,"byteLength":128},
+        {"buffer":0,"byteOffset":220,"byteLength":8},
+        {"buffer":0,"byteOffset":228,"byteLength":72},
+        {"buffer":0,"byteOffset":300,"byteLength":8}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+     "min": [0, 0, 0], "max": [1, 1, 0]},
+    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+    {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+        {"bufferView":3,"componentType":5121,"count":3,"type":"VEC4"},
+        {"bufferView":4,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},
+        {"bufferView":5,"componentType":5126,"count":2,"type":"MAT4"},
+        {"bufferView":6,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+        {"bufferView":7,"componentType":5126,"count":6,"type":"VEC3"},
+        {"bufferView":8,"componentType":5120,"normalized":true,"count":2,"type":"VEC4"}
+  ],
+  "images": [{"uri": "tex.png"}],
+  "textures": [{"source": 0}],
+  "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0},
+                 "metallicFactor": 0.5}}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0,"JOINTS_0":3,"WEIGHTS_0":4, "TEXCOORD_0": 1},
+                              "indices": 2, "material": 0, "mode": 4}]}],
+  "nodes": [{"children":[1,3],"name":"root"},{"children":[2],"scale":[-1,1,1]},{},{"mesh":0,"skin":0, "translation": [1, 2, 3]}],
+  "scenes": [{"nodes": [0]}],
+  "scene": 0,
+        "skins":[{"name":"arm","joints":[2,0],"skeleton":0,"inverseBindMatrices":5}],
+        "animations":[{"name":"wave","samplers":[
+            {"input":6,"output":7,"interpolation":"CUBICSPLINE"},
+            {"input":6,"output":8,"interpolation":"STEP"}],
+            "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}},
+                        {"sampler":1,"target":{"node":2,"path":"rotation"}}]}]
+}"#.to_owned();
+    let mut bin = triangle_bin([0, 1, 2]);
+    for _ in 0..3 {
+        bin.extend([1, 0, 0, 0]);
+    }
+    for _ in 0..3 {
+        bin.extend([255, 0, 0, 0]);
+    }
+    for x in [-2., 0.] {
+        bin.extend(
+            [
+                1f32, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, 0., 0., 1.,
+            ]
+            .into_iter()
+            .flat_map(f32::to_le_bytes),
+        );
+    }
+    bin.extend([0f32, 1.].into_iter().flat_map(f32::to_le_bytes));
+    bin.extend((0u8..18).flat_map(|x| f32::from(x).to_le_bytes()));
+    bin.extend([0, 0, 0, 127, 0, 127, 0, 0]);
+    (json, bin)
+}
+
+#[test]
+fn skin_and_clip() {
+    let (json, bin) = animated();
+    let c = ServerConfig::default();
+    let s = gltf(&json, &bin, &c).unwrap();
+    let path = path("/m/arm.glb");
+    let glb = glb_bytes(&json, &bin);
+    assert_eq!(Gltf.decode(&glb, &LoadCx::new(&path, &c, &[])).unwrap(), s);
+    assert_eq!(s.nodes[0].name.as_deref(), Some("root"));
+    assert_eq!(s.nodes[1].trs.as_ref().unwrap().scale, [-1., 1., 1.]);
+    assert_eq!(s.nodes[3].skin, Some(0));
+    assert_eq!(s.meshes[0][0].joints, [[1, 0, 0, 0]; 3]);
+    assert_eq!(s.meshes[0][0].weights, [[1., 0., 0., 0.]; 3]);
+    let skin = &s.skins[0];
+    assert_eq!(skin.name.as_deref(), Some("arm"));
+    assert_eq!(skin.skeleton, Some(0));
+    assert_eq!(skin.joints, [2, 0]);
+    assert_eq!(skin.inverse_bind_matrices[0][3], [-2., 0., 0., 1.]);
+    let clip = &s.animations[0];
+    assert_eq!(clip.name.as_deref(), Some("wave"));
+    let t = &clip.tracks[0];
+    assert_eq!(t.node, 1);
+    assert_eq!(t.times, [0., 1.]);
+    assert_eq!(t.interpolation, Interpolation::CubicSpline);
+    assert!(matches!(&t.values,Values::Translation(v) if v.len()==6 && v[4]==[12.,13.,14.]));
+    assert_eq!(clip.tracks[1].interpolation, Interpolation::Step);
+    assert_eq!(
+        clip.tracks[1].values,
+        Values::Rotation(vec![[0., 0., 0., 1.], [0., 1., 0., 0.]])
+    );
+    let defaults = json
+        .replace(r#","skeleton":0,"inverseBindMatrices":5"#, "")
+        .replace(r#","interpolation":"CUBICSPLINE""#, "")
+        .replace("\"count\":6", "\"count\":2")
+        .replace("\"translation\"}", "\"scale\"}");
+    let d = gltf(&defaults, &bin, &c).unwrap();
+    assert_eq!(d.skins[0].skeleton, None);
+    assert_eq!(
+        d.skins[0].inverse_bind_matrices,
+        [skin.inverse_bind_matrices[1]; 2]
+    );
+    assert_eq!(
+        d.animations[0].tracks[0].interpolation,
+        Interpolation::Linear
+    );
+    assert!(matches!(&d.animations[0].tracks[0].values,Values::Scale(v) if v.len()==2));
+}
+
+#[test]
+fn invalid_skins_and_clips() {
+    let (json, bin) = animated();
+    let c = ServerConfig::default();
+    for (from, to) in [
+        (r#""skin":0"#, r#""skin":9"#),
+        (r#""mesh":0,"#, ""),
+        ("[2,0]", "[2,2]"),
+        ("[2,0]", "[]"),
+        ("[2,0]", "[2,9]"),
+        (r#""skeleton":0"#, r#""skeleton":1"#),
+        ("MAT4", "VEC4"),
+        (r#""count":2,"type":"MAT4""#, r#""count":1,"type":"MAT4""#),
+        (r#","WEIGHTS_0":4"#, ""),
+        (r#","JOINTS_0":3,"WEIGHTS_0":4"#, ""),
+        ("JOINTS_0", "JOINTS_1"),
+        ("true", "false"),
+        (r#""node":1"#, r#""node":77"#),
+        ("rotation", "unknown"),
+        ("rotation", "weights"),
+        (r#""sampler":1"#, r#""sampler":7"#),
+        (
+            r#""sampler":1,"target":{"node":2,"path":"rotation""#,
+            r#""sampler":0,"target":{"node":1,"path":"translation""#,
+        ),
+        (r#""input":6"#, r#""input":7"#),
+        (r#""count":6"#, r#""count":5"#),
+        ("CUBICSPLINE", "LINEAR"),
+        (
+            r#""scale":[-1,1,1]"#,
+            r#""matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]"#,
+        ),
+    ] {
+        assert!(json.contains(from));
+        assert!(
+            gltf(&json.replace(from, to), &bin, &c) == Err(Stage::Validate),
+            "{from} -> {to}"
+        );
+    }
+    for (offset, bytes) in [
+        (68, vec![2]),
+        (80, vec![0]),
+        (303, vec![0]),
+        (92, f32::NAN.to_le_bytes().to_vec()),
+        (220, (-1f32).to_le_bytes().to_vec()),
+        (224, vec![0; 4]),
+        (224, f32::INFINITY.to_le_bytes().to_vec()),
+        (228, f32::NAN.to_le_bytes().to_vec()),
+    ] {
+        let mut bad = bin.clone();
+        for (byte, value) in bad.iter_mut().skip(offset).zip(bytes) {
+            *byte = value;
+        }
+        assert_eq!(gltf(&json, &bad, &c), Err(Stage::Validate), "byte {offset}");
+    }
+}
+
+#[test]
+fn shared_bind_accessor_charges_each_decoded_palette() {
+    let (json, bin) = animated();
+    let skin = r#"{"joints":[2,0],"inverseBindMatrices":5},"#;
+    let json = json.replace(r#""skins":["#, &format!(r#""skins":[{}"#, skin.repeat(64)));
+    let config = ServerConfig {
+        max_decoded_bytes: json.len() + bin.len(),
+        ..ServerConfig::default()
+    };
+    assert_eq!(gltf(&json, &bin, &config), Err(Stage::Validate));
+    assert_eq!(
+        gltf(&json, &bin, &ServerConfig::default())
+            .unwrap()
+            .skins
+            .len(),
+        65
     );
 }

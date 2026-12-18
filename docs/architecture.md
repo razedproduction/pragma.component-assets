@@ -72,6 +72,32 @@ Reject cycles and over-budget inputs with an `AssetError` carrying path and stag
 decode or validate). Publish only validated images, scene trees with meshes and materials,
 or bounded font bytes.
 
+## Skins and clips (DECISIONS #14)
+
+Keep the document's node indices throughout `GltfScene`. A name is an optional label.
+`Node.matrix` is local and column-major. For TRS nodes keep `Node.trs` as well, including
+defaults (zero translation, identity rotation and unit scale). This preserves signed scale.
+An explicit matrix and TRS are mutually exclusive.
+
+- `Node.skin` binds a mesh instance to an entry of `skins`. A skin lists distinct joint nodes
+  with a common ancestor. Its optional `skeleton` must be a common ancestor or the root joint
+  itself. Keep one column-major inverse bind matrix per joint in palette order. Use identity
+  matrices when the accessor is absent.
+- Each skinned primitive has four indices and weights per vertex. Decode unsigned bytes or
+  shorts to palette indices and floats or normalized unsigned bytes or shorts to weights.
+  Check the indices against every skin using the mesh and the weight sum against one.
+- `animations` and their tracks follow document order. A clip can also animate a node outside
+  a skin. Allow each TRS property once per node per clip. Times are finite, non-negative,
+  strictly increasing seconds. Translation (metres) and scale are float triples. Rotation is
+  xyzw, float or normalized integer, decoded to float. Step and linear tracks have one value
+  per key. Cubic splines have at least two keys, each with incoming derivative per second,
+  value and outgoing derivative per second. Check unit length on rotation values only.
+- Reject matrix targets, morph weight tracks and additional influence sets. Charge each
+  decoded palette and track against the mesh decode budget, even for shared accessors.
+
+The engine passes this data to Choreia (its architecture §5). Sorting the skeleton, remapping
+the palette, sampling and root motion belong there. Static scenes have empty lists.
+
 ## Reload and replay
 
 At a configurable interval a bounded watcher scans loaded sources for size or modification

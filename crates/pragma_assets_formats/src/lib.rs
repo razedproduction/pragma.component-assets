@@ -1,5 +1,5 @@
 //! Built-in loaders and their renderer-independent output (DECISIONS #5, #8, #9): PNG to
-//! [`Image`], static glTF 2.0 to [`GltfScene`], TrueType and OpenType files to [`FontBytes`].
+//! [`Image`], glTF 2.0 to [`GltfScene`], TrueType and OpenType files to [`FontBytes`].
 //!
 //! Every loader checks the limits of [`ServerConfig`] before it allocates and reports a
 //! violation as [`Stage::Validate`].
@@ -13,11 +13,17 @@
 //! let config = ServerConfig::default();
 //! let deps = Gltf.dependencies(json, &LoadCx::new(&path, &config, &[]))?;
 //! assert_eq!(deps[0].name(), "/models/mesh data.bin");
+//! let inputs = [vec![0; 4]];
+//! let scene = Gltf.decode(json, &LoadCx::new(&path, &config, &inputs))?;
+//! assert!(scene.skins.is_empty() && scene.animations.is_empty());
 //! # Ok::<(), Stage>(())
 //! ```
 #![forbid(unsafe_code)]
 use pragma_assets_core::*;
 use std::io::Cursor;
+
+mod animation;
+pub use animation::*;
 
 /// Channels of a decoded image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +195,10 @@ pub struct MeshData {
     pub uv: Vec<[f32; 2]>,
     /// First color set (`COLOR_0`) as linear RGBA.
     pub colors: Vec<[f32; 4]>,
+    /// Four palette indices per vertex (JOINTS_0), paired with weights.
+    pub joints: Vec<[u16; 4]>,
+    /// Four linear weights per vertex (WEIGHTS_0).
+    pub weights: Vec<[f32; 4]>,
     /// Triangle list, every index below `positions.len()`.
     pub indices: Vec<u32>,
     /// Index into [`GltfScene::materials`]; `None` for the default material.
@@ -226,6 +236,12 @@ pub struct Material {
 /// A node of the scene tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
+    /// Optional label. References use node indices.
+    pub name: Option<String>,
+    /// Index into [`GltfScene::skins`] for this mesh instance.
+    pub skin: Option<usize>,
+    /// Local rest components, absent for an explicit matrix.
+    pub trs: Option<Trs>,
     /// Local transform, column-major.
     pub matrix: [[f32; 4]; 4],
     /// Index into [`GltfScene::meshes`].
@@ -234,9 +250,13 @@ pub struct Node {
     pub children: Vec<usize>,
 }
 
-/// A static glTF scene in document order. The node graph is a forest within `max_depth`.
+/// A glTF scene in document order. The node graph is a forest within `max_depth`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GltfScene {
+    /// Joint palettes in document order.
+    pub skins: Vec<Skin>,
+    /// Local transform clips in document order.
+    pub animations: Vec<Animation>,
     /// Meshes, each a list of primitives.
     pub meshes: Vec<Vec<MeshData>>,
     /// Materials.
@@ -249,12 +269,12 @@ pub struct GltfScene {
     pub images: Vec<Path>,
 }
 
-/// glTF 2.0, `.gltf` with external buffers and `.glb`: static triangle meshes, the node
-/// tree and metallic-roughness materials.
+/// glTF 2.0, `.gltf` with external buffers and `.glb`: triangle meshes, the node
+/// tree, metallic-roughness materials, skins and local TRS clips.
 ///
 /// Rejected with [`Stage::Validate`]: required extensions, sparse accessors, data URIs,
-/// images stored in buffer views, skinning attributes, non-triangle modes and attribute
-/// types outside the specification's table (planned for M2).
+/// images stored in buffer views, extra influence sets, morph tracks, non-triangle modes and attribute
+/// types outside the supported subset.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Gltf;
 
@@ -298,6 +318,7 @@ fn parse(bytes: &[u8], c: &ServerConfig) -> Result<gltf::Gltf, Stage> {
             return Err(Stage::Validate);
         }
     }
+    animation::validate(&root)?;
     g.document = gltf::Document::from_json(root).map_err(|_| Stage::Decode)?;
     Ok(g)
 }
@@ -398,14 +419,21 @@ impl Loader for Gltf {
                 },
             })
         }
+        let mut budget = c.max_decoded_bytes;
+        animation::charge::<Node>(&mut budget, g.nodes().len())?;
         let nodes: Vec<_> = g
             .nodes()
-            .map(|n| Node {
-                matrix: n.transform().matrix(),
-                mesh: n.mesh().map(|m| m.index()),
-                children: n.children().map(|x| x.index()).collect(),
+            .map(|n| {
+                Ok(Node {
+                    name: animation::label(n.name(), &mut budget)?,
+                    skin: n.skin().map(|s| s.index()),
+                    trs: animation::rest(n.transform())?,
+                    matrix: n.transform().matrix(),
+                    mesh: n.mesh().map(|m| m.index()),
+                    children: n.children().map(|x| x.index()).collect(),
+                })
             })
-            .collect();
+            .collect::<Result<_, Stage>>()?;
         // A forest: one parent per node, then every chain to a root within max_depth, which
         // also rules out cycles.
         let mut parents = vec![None; nodes.len()];
@@ -429,8 +457,9 @@ impl Loader for Gltf {
             .or_else(|| g.scenes().next())
             .map(|s| s.nodes().map(|n| n.index()).collect())
             .unwrap_or_default();
-        let (mut vertices, mut indices, mut budget) =
-            (c.max_vertices, c.max_indices, c.max_decoded_bytes);
+        let (mut vertices, mut indices) = (c.max_vertices, c.max_indices);
+        let skins = animation::skins(&g, &buffers, &parents, &mut budget)?;
+        let animations = animation::clips(&g, &buffers, &mut budget)?;
         let mut meshes = vec![];
         for mesh in g.meshes() {
             let mut group = vec![];
@@ -460,16 +489,37 @@ impl Loader for Gltf {
                 }
                 for (s, a) in p.attributes() {
                     if a.count() != n
+                        || matches!(s, Joints(_) | Weights(_))
+                            && a.normalized() != (matches!(s, Weights(_)) && a.data_type() != F32)
                         || !matches!(
                             (s, a.dimensions(), a.data_type()),
                             (Positions | Normals, Vec3, F32)
                                 | (Tangents, Vec4, F32)
+                                | (Joints(0), Vec4, U8 | U16)
+                                | (Weights(0), Vec4, U8 | U16 | F32)
                                 | (TexCoords(_), Vec2, U8 | U16 | F32)
                                 | (Colors(_), Vec3 | Vec4, U8 | U16 | F32)
                         )
                     {
                         return Err(V);
                     }
+                }
+                let influenced = p.get(&Joints(0)).is_some();
+                if influenced != p.get(&Weights(0)).is_some() {
+                    return Err(V);
+                }
+                if influenced {
+                    for semantic in [Joints(0), Weights(0)] {
+                        let a = p.get(&semantic).ok_or(V)?;
+                        let view = a.view().ok_or(V)?;
+                        if !a.offset().is_multiple_of(4)
+                            || !view.offset().is_multiple_of(a.data_type().size())
+                            || view.stride().is_some_and(|s| !s.is_multiple_of(4))
+                        {
+                            return Err(V);
+                        }
+                    }
+                    animation::charge::<([u16; 4], [f32; 4])>(&mut budget, n)?;
                 }
                 let r = p.reader(|x| buffers.get(x.index()).copied());
                 let list: Vec<u32> = match r.read_indices() {
@@ -480,6 +530,16 @@ impl Loader for Gltf {
                     return Err(V);
                 }
                 let data = MeshData {
+                    joints: r
+                        .read_joints(0)
+                        .into_iter()
+                        .flat_map(|x| x.into_u16())
+                        .collect(),
+                    weights: r
+                        .read_weights(0)
+                        .into_iter()
+                        .flat_map(|x| x.into_f32())
+                        .collect(),
                     positions: r.read_positions().ok_or(V)?.collect(),
                     normals: r.read_normals().into_iter().flatten().collect(),
                     tangents: r.read_tangents().into_iter().flatten().collect(),
@@ -507,11 +567,20 @@ impl Loader for Gltf {
                 {
                     return Err(V);
                 }
+                if data.weights.iter().any(|w| {
+                    !w.iter().all(|v| (0.0..=1.0).contains(v))
+                        || (w.iter().sum::<f32>() - 1.0).abs() > 0.0001
+                }) {
+                    return Err(V);
+                }
                 group.push(data)
             }
             meshes.push(group)
         }
+        animation::bindings(&nodes, &skins, &meshes)?;
         Ok(GltfScene {
+            skins,
+            animations,
             meshes,
             materials,
             nodes,

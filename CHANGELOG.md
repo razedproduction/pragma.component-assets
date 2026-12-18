@@ -6,6 +6,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Changed
 
+- **Breaking:** `GltfScene` gains `skins` and `animations`, `Node` gains `name`, `skin` and `trs`,
+  and `MeshData` gains `joints` and `weights` (DECISIONS #14). Update struct literals accordingly.
+  Static scenes keep their matrices and have empty skin and clip lists.
+
 - **Breaking:** `AssetError` reports the requested name, stage and failing input and
   implements `Error`. Public types use named fields, and `ServerConfig` fields are `max_*`.
   Loaders declare extensions and magic bytes. `Image` no longer exposes `png` types.

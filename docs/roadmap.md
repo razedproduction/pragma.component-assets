@@ -138,6 +138,19 @@ directory without stalling a frame, and editing the PNG on disk updates it withi
   handle-based checks exist? Should embedded GLB textures move into M1 for the editor?
   Should `ServerConfig` become `#[non_exhaustive]` with a builder before 0.1.0?
 
+### Skins and clips for Choreia M0 (2026-12-18)
+
+- [x] `GltfScene.skins` and `animations`, local rest transforms, mesh instances with one
+      pair of `JOINTS_0` and `WEIGHTS_0` (DECISIONS #14). This brings forward that part of M2.
+- Generated glTF and GLB give the same scene. Tests cover palette order, an animated
+  parent outside the palette, all three interpolation modes, invalid references, accessor
+  layouts, non-finite data and the cumulative cost of shared inverse bind matrices.
+- Windows passed fmt, Clippy, workspace tests, rustdoc, 1.88 all-target and doc tests,
+  audit, offline cargo-deny and the Box, BoxTextured and 15 PNG fixtures. Git could not
+  refresh the advisory database. One run failed in `registry_reports_ambiguity_and_absence`.
+  The full rerun passed. The test pairs handles with completions in arrival order.
+  `assets_sim` gave the same frame-2 hash in memory and on disk with one and four workers.
+
 ## M2 — Dependencies and lifetimes (0.2.0)
 
 - [ ] The dependency graph: a reload of a texture reloads the materials and scenes that use it,
@@ -149,7 +162,7 @@ directory without stalling a frame, and editing the PNG on disk updates it withi
       Basis Universal transcoding), glTF extensions used by the renderer (texture transform,
       emissive strength), font collections
 - [ ] glTF beyond the M1 static subset: data URIs, images in buffer views (textures embedded
-      in `.glb`), sparse accessors, skinning attributes for animation
+      in `.glb`), sparse accessors, additional joint and weight sets
 - [ ] Load statistics in a report (bytes read, decode time, failures by stage)
 
 ## M3 — Asset database for tools (0.3.0)

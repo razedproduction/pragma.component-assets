@@ -49,7 +49,11 @@ fn publication() {
     s.apply(&batch[0]);
     let old = s.get(&h).unwrap();
     for (data, failed) in [("bad", true), ("OTTO1111111111", false)] {
-        fs::write(&file, data).unwrap();
+        // Replace the file in one step, as editors do. `fs::write` truncates first, and the
+        // zero-interval watcher can observe the empty file and report an extra reload.
+        let staged = root.join("a.ttf.tmp");
+        fs::write(&staged, data).unwrap();
+        fs::rename(&staged, &file).unwrap();
         let events = wait(|| s.poll_reloads());
         assert_eq!(events[0].error().is_some(), failed);
         s.apply(&events[0]);

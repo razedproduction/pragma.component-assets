@@ -72,6 +72,32 @@ Reject cycles and over-budget inputs with an `AssetError` carrying path and stag
 decode or validate). Publish only validated images, scene trees with meshes and materials,
 or bounded font bytes.
 
+## Automatic levels of detail (M1b, DECISIONS #15)
+
+`pragma_assets_mesh` is planned as a layer 1 crate without I/O. It takes and returns plain mesh data, so
+an importer, a tool or a game can call it.
+
+```
+mesh -> weld equal corners -> quadrics -> collapse edges, the cheapest first
+     -> at each target: a level with its own vertices, its triangle count and its error
+```
+
+- **Kept**: open borders, seams of texture coordinates, hard edges and borders of materials, as far as
+  the error allows. A collapse that turns a triangle over is refused. Skinned vertices keep valid
+  joints and weights.
+- **Targets**: by default each level has about a quarter of the triangles of the one before. It stops at the
+  chosen number of levels, at the largest error, or when little more can be taken away. A mesh that
+  cannot be simplified stays as it is, which is no failure.
+- **Error**: the largest distance between a level and the original, estimated. With it the engine sets
+  the size in pixels below which the renderer uses the level (`MeshLod::below`), so that the difference
+  stays under about a pixel.
+- **Order**: ties are broken by index, so results do not depend on workers.
+- **Limits**: those of loading count for the levels too. A mesh over them loads without levels, and the
+  report says so.
+
+Two cases need an artist or an impostor instead: foliage made of loose cards, and small separate parts
+that should merge.
+
 ## Reload and replay
 
 At a configurable interval a bounded watcher scans loaded sources for size or modification

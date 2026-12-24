@@ -498,6 +498,7 @@ dependencies = [
  "blake3",
  "pragma_assets_core",
  "pragma_assets_formats",
+ "pragma_assets_mesh",
  "pragma_assets_server",
  "pragma_assets_vfs",
  "pragma_core",
@@ -517,6 +518,7 @@ dependencies = [
  "gltf",
  "png",
  "pragma_assets_core",
+ "pragma_assets_mesh",
 ]
 
 [[package]]

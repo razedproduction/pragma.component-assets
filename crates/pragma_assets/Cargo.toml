@@ -13,6 +13,7 @@ publish = false
 
 [dependencies]
 pragma_assets_core.workspace = true
+pragma_assets_mesh.workspace = true
 pragma_assets_vfs.workspace = true
 pragma_assets_server.workspace = true
 pragma_assets_formats.workspace = true

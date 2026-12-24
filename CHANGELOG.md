@@ -16,6 +16,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Design of automatic levels of detail for models (DECISIONS #15, milestone M1b).
 - Percent-decoded glTF URIs and a configurable reload probe budget.
 - Editor asset server, VFS, static glTF, PNG and font loaders, polling reload and assets_sim.
 

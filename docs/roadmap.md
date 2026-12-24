@@ -12,6 +12,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
 | M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | ✅ (Windows; native Linux and hosted CI unverified) |
+| M1b | 0.1.x | Automatic levels of detail for models, optional | 📋 |
 | M2 | 0.2.0 | Dependencies and lifetimes: the dependency graph, cascaded reloads, unloading and budgets, cancellation and priorities; JPEG, HDR, KTX2 (uncompressed and BC), font collections | 📋 |
 | M3 | 0.3.0 | Asset database for tools: stable ids in `.meta` files, import settings, renames and moves, dependency queries, change events for the editor | 📋 |
 | M4 | 0.4.0 | Cooking and packs: processed formats, texture compression, a content-addressed cache, pack archives mounted in the VFS, the player loading packs | 📋 |
@@ -138,6 +139,25 @@ directory without stalling a frame, and editing the PNG on disk updates it withi
   handle-based checks exist? Should embedded GLB textures move into M1 for the editor?
   Should `ServerConfig` become `#[non_exhaustive]` with a builder before 0.1.0?
 
+## M1b — Automatic levels of detail (0.1.x)
+
+Design: architecture, "Automatic levels of detail", DECISIONS #15. Needs only the mesh data of M1. The
+renderer draws levels from its stage M3c on.
+
+- [ ] `pragma_assets_mesh`: simplification by quadric error with normals, texture coordinates and skin
+      weights; borders, seams and hard edges; an error for each level
+- [ ] `LodImport` for model loading: off, on, or above a number of triangles; levels, targets and the largest
+      error; levels made by an artist win
+- [ ] Background work with cancellation and limits; counters of what was made, skipped and how long it took
+- [ ] In pragma.engine: conversion to the renderer's levels, with sizes from the error
+- [ ] Tests: closed meshes stay closed, no triangle turned over, the error against a measured distance, equal
+      bytes on 1 and N workers, broken and hostile meshes; fuzzing with M5
+- [ ] The Utah teapot, Suzanne and models with seams, hard edges and skins, side by side with the original
+      at the size where each level begins
+
+**Done when** a model without levels, loaded with the option on, is drawn with fewer triangles far away and
+nobody sees the change at the default settings, and a model that cannot be simplified still loads.
+
 ## M2 — Dependencies and lifetimes (0.2.0)
 
 - [ ] The dependency graph: a reload of a texture reloads the materials and scenes that use it,
@@ -158,15 +178,15 @@ What the editor needs once it edits projects (editor M2).
 
 - [ ] Stable asset ids in `.meta` sidecar files (DECISIONS #10), created on first sight; scenes
       reference ids
-- [ ] Import settings per asset in the `.meta` file (sRGB, mip generation, mesh scale and axes),
-      versioned
+- [ ] Import settings per asset in the `.meta` file (sRGB, mip generation, mesh scale and axes,
+      levels of detail), versioned
 - [ ] Rename and move tracking (by id), missing and orphaned `.meta` detection
 - [ ] Dependency queries (what uses this texture, what does this scene need)
 - [ ] Change events for the editor's asset browser, as data
 
 ## M4 — Cooking and packs (0.4.0)
 
-- [ ] Processed formats: binary meshes ready for the renderer's upload, textures with mips
+- [ ] Processed formats: binary meshes with their levels of detail, ready for the renderer's upload, textures with mips
 - [ ] Texture compression to BC (and ASTC later), own encoder or a pure-Rust crate that passes the
       audit
 - [ ] A content-addressed cache of processed outputs keyed by source hash and import settings

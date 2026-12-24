@@ -12,7 +12,7 @@ Legend: ✅ done · 🚧 in progress · 📋 planned
 |---|---|---|---|
 | M0 | 0.0.1 | Repository foundation and design | ✅ |
 | M1 | 0.1.0 | **Editor slice**: VFS over a directory, the server with request ids and polled completion, handles, loaders, PNG and glTF, hot reload by polling, limits | ✅ (Windows; native Linux and hosted CI unverified) |
-| M1b | 0.1.x | Automatic levels of detail for models, optional | 📋 |
+| M1b | 0.1.x | Automatic levels of detail for models, optional | 🚧 (in review; the engine part is open) |
 | M2 | 0.2.0 | Dependencies and lifetimes: the dependency graph, cascaded reloads, unloading and budgets, cancellation and priorities; JPEG, HDR, KTX2 (uncompressed and BC), font collections | 📋 |
 | M3 | 0.3.0 | Asset database for tools: stable ids in `.meta` files, import settings, renames and moves, dependency queries, change events for the editor | 📋 |
 | M4 | 0.4.0 | Cooking and packs: processed formats, texture compression, a content-addressed cache, pack archives mounted in the VFS, the player loading packs | 📋 |
@@ -141,22 +141,133 @@ directory without stalling a frame, and editing the PNG on disk updates it withi
 
 ## M1b — Automatic levels of detail (0.1.x)
 
-Design: architecture, "Automatic levels of detail", DECISIONS #15. Needs only the mesh data of M1. The
+Design: architecture, "Automatic levels of detail", DECISIONS #15 to #20. Needs only the mesh data of M1. The
 renderer draws levels from its stage M3c on.
 
-- [ ] `pragma_assets_mesh`: simplification by quadric error with normals, texture coordinates and skin
+- [x] `pragma_assets_mesh`: simplification by quadric error with normals, texture coordinates and skin
       weights; borders, seams and hard edges; an error for each level
-- [ ] `LodImport` for model loading: off, on, or above a number of triangles; levels, targets and the largest
+- [x] `LodImport` for model loading: off, on, or above a number of triangles; levels, targets and the largest
       error; levels made by an artist win
-- [ ] Background work with cancellation and limits; counters of what was made, skipped and how long it took
+- [x] Background work with cancellation and limits; counters of what was made, skipped and how long it took
 - [ ] In pragma.engine: conversion to the renderer's levels, with sizes from the error
-- [ ] Tests: closed meshes stay closed, no triangle turned over, the error against a measured distance, equal
+- [x] Tests: closed meshes stay closed, no triangle turned over, the error against a measured distance, equal
       bytes on 1 and N workers, broken and hostile meshes; fuzzing with M5
-- [ ] The Utah teapot, Suzanne and models with seams, hard edges and skins, side by side with the original
+- [x] The Utah teapot, Suzanne and models with seams, hard edges and skins, side by side with the original
       at the size where each level begins
 
 **Done when** a model without levels, loaded with the option on, is drawn with fewer triangles far away and
 nobody sees the change at the default settings, and a model that cannot be simplified still loads.
+
+### M1b review record (2026-12-24)
+
+**Changes**: [c44d457 through codex/assets-m1b-lods](https://github.com/razedproduction/pragma.component-assets/compare/c44d457...codex/assets-m1b-lods).
+A new crate `pragma_assets_mesh`, options, counters and cancellation in core and server, `LodImport` in
+formats (one new file, one call in the decoder). No new dependency in the libraries.
+
+**API impact**: additions, and two breaking new fields: `GltfScene::lods` and
+`ServerConfig::max_working_bytes`, for code that names every field. `load` and its hashes are unchanged.
+Loaders written elsewhere compile unchanged; they refuse options until they implement `accepts`.
+
+**Checks** (Linux x86-64): fmt, strict Clippy, workspace tests, rustdoc, 1.88 all-target and
+doc tests, the audit (it warns only of the two C layers accepted in #12) and cargo-deny passed. The tests of
+levels also pass in release, with the same pinned digests of all levels of two models. Windows was only
+type-checked by cross-compiling: **equal bytes on Windows are expected, not verified**, until hosted CI runs the
+pinned digests there. No fuzzing (M5).
+
+- Properties on random surfaces and the models: closed stays closed, no turned or degenerate triangle, valid
+  indices, fewer triangles and no smaller error at each level, bounds within the original's, shared borders equal in
+  both primitives, equal bytes in repeated runs and on 1 and 4 workers through the server.
+- Hostile meshes: NaN, infinities, empty, isolated vertices, duplicate and degenerate triangles, non-manifold
+  edges, huge coordinates, fans of 20,000 triangles, limits. Typed errors or a chain, no panic.
+- Server: options as part of the asset, one job for equal requests, hot reload with options, refused options,
+  counters, a running load ended by dropping the server.
+
+**The error against a measurement**: distances sampled independently in both directions (4,000 points and all
+vertices, seven models) were at most 1.06 times the estimated error, and often well below. The average deviation of
+color can exceed it more: 1.6 times on a flat painted sheet reduced to 4 triangles.
+
+**Time and memory** (one thread of an Intel Xeon at 2.60 GHz, virtual machine with 4 cores, 15 GiB, Linux, rustc
+1.99 release, default settings, median; memory is the peak over that of the input):
+
+| Mesh | Triangles | Time | Memory |
+|---|---|---|---|
+| sphere with normals and texture coordinates | 4,970 | 24 ms | 2 MiB |
+| | 50,176 | 0.39 s | 20 MiB |
+| | 499,142 | 4.5 s | 195 MiB |
+| the same with skin weights | 4,900 | 29 ms | 3 MiB |
+| | 50,176 | 0.35 s | 30 MiB |
+| | 501,264 | 4.1 s | 292 MiB |
+
+**How the levels look**. `lod_images` draws each level beside the original at the size where the level begins, on
+the CPU with 16 samples per pixel. All sheets were looked at.
+
+| Model | Triangles, then levels | Begin below (pixels) |
+|---|---|---|
+| Utah teapot | 9,120: 2,280 / 570 / 142 | 110 / 39 / 20 |
+| Suzanne | 3,936: 984 / 246 / 106 | 58 / 28 / 20 |
+| Globe, a texture seam | 9,216: 2,256 / 564 / 140 / 54 | 293 / 122 / 32 / 20 |
+| Crate, hard edges | 3,072: 768 / 192 / 48 / 20 | any / 31 / 20 / 20 |
+| Arm, skin weights | 11,520: 2,856 / 714 / 178 / 44 | 784 / 198 / 50 / 20 |
+| Ball, two materials | 9,216: 2,256 / 564 / 140 / 56 | 293 / 84 / 25 / 20 |
+| Terrain, colors | 8,192: 2,048 / 512 / 128 / 32 | 517 / 163 / 55 / 21 |
+
+- Levels that begin above about 50 pixels look the same as the original at that size. Enlarged, single pixels differ
+  along outlines, and the terrain's third level (55 pixels) is slightly smoother.
+- Levels that begin at 20 to 40 pixels **can be told apart when enlarged**, those at 20 clearly: outlines have
+  fewer corners, Suzanne's chin gets narrow, the gap at the teapot's lid is much wider and its handle
+  thinner, the sunk panels of the crate are gone, and the terrain's painted path is smeared. At true size
+  the objects are blobs of 10 to 20 pixels; a change at once may be noticed, most on the teapot.
+- In Suzanne's coarser levels the thin ear passes through itself, which leaves one or two wrong pixels.
+- No holes along material borders, seams or hard edges, and no triangle faces against its normals.
+
+"Nobody sees the change" is therefore met for the first levels, arguable for the last, and not yet judged in the
+renderer with its cross-fade.
+
+**Bugs found and fixed on the way**, all in the new crate. With a test of their own: triangles that faced against
+their shading normals, tangents of a mirrored side joined with the other hand, and time growing with the
+square of the triangles around one vertex. Found in the images and tables, and held only by the pinned digests
+or not at all: seams that appeared on smooth surfaces, and far too large an error at tiny patches such as a pole.
+No bug was found in the existing crates.
+
+**Gaps**
+
+- `MeshData` has no joints and weights yet. The simplifier takes them and is tested with them, but a skinned glTF
+  file gets levels only after that work lands: `From<&MeshData> for PartRef` and `mesh_data` in `lods.rs` are the
+  two places to extend, and the budget there counts them by itself.
+- The known limits listed in the architecture: only bitwise equal positions weld, pieces are not joined,
+  a surface may pass through itself, the error holds for the rest pose.
+- `MSFT_lod` is respected but not read (DECISIONS #20).
+- Levels are made anew at each load until the cache of M4. The jobs take no more than one worker per model, but
+  several large models at once can occupy all of them and `max_working_bytes` each.
+- Dropping a handle does not cancel its load; only dropping the server does. Loaded assets are not unloaded yet, so
+  every different `LodImport` used with a path keeps its own copy and place in `capacity` (both M2).
+
+**What pragma.engine has to do** (open): load models with `LodImport` as the project chooses, and convert.
+`with_lods` wants fewer triangles and a smaller size at each level, which `primitive` guarantees:
+
+```rust
+for (m, primitives) in scene.meshes.iter().enumerate() {
+    for (i, primitive) in primitives.iter().enumerate() {
+        let levels = scene.lods.get(m).map(|l| l.primitive(i, primitive, 1.0));
+        let levels = levels.into_iter().flatten();
+        let levels = levels.map(|(size, data)| MeshLod::new(convert(data)).below(size));
+        let mesh = convert(primitive).with_lods(levels.collect());
+        // One object per primitive, with its material, as today.
+    }
+}
+```
+
+The renderer returns to a finer level only at 1.25 times the size, so the difference can reach 1.25 pixels on the
+way closer. Pass `1.0 / 1.25` to stay below one pixel at all times.
+
+**Questions for the owner**
+
+1. Keep the largest error at 0.05? At 0.03 the last level would begin near 33 pixels instead of 20: less visible, but
+   more triangles far away. Proposal: keep it, and judge again in the renderer.
+2. One pixel, or `1 / 1.25`? Proposal: one pixel; the cross-fade hides the rest.
+3. Which default should the engine use for models that players bring? Proposal: `Above` 2,000 triangles.
+4. Is a check against surfaces passing through themselves worth its time? Proposal: only if real models show it.
+5. Read `MSFT_lod`? Proposal: with M2, when a real file is at hand.
 
 ## M2 — Dependencies and lifetimes (0.2.0)
 

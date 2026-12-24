@@ -15,7 +15,7 @@ const LITTLE_GAIN: f64 = 0.8;
 /// at a limit; [`LodChain::stop`] tells which. A mesh that cannot be simplified gives a chain
 /// without levels. Every level has fewer triangles than the one before.
 ///
-/// `cancelled` is asked every few milliseconds and ends the call, except while the input is
+/// `cancelled` is asked every few dozen milliseconds and ends the call, except while the input is
 /// prepared, which takes up to about a second for a million triangles.
 ///
 /// # Errors

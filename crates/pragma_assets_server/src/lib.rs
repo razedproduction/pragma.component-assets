@@ -261,7 +261,7 @@ fn select<'a>(
         .unwrap_or(Err(Stage::Decode))
 }
 
-/// A load in flight. Dropping it, with its slot or the server, cancels it: queued work does not
+/// A load in flight. Dropping it, today only with the server, cancels it: queued work does not
 /// start, and a loader that asks [`LoadCx::is_cancelled`] stops early.
 struct Job {
     handle: AsyncHandle<Option<Candidate>>,
@@ -377,7 +377,7 @@ impl AssetServer {
     }
 
     /// Like [`load`](Self::load) with options for the loader. The path with other options is
-    /// another asset, with its own versions and reloads; options with an empty
+    /// another asset, with its own versions, reloads and place in the capacity; options with an empty
     /// [`identity`](LoadOptions::identity) give the same asset as none.
     ///
     /// # Errors

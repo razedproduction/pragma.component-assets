@@ -15,7 +15,18 @@
 //! # Ok::<(), Stage>(())
 //! ```
 #![forbid(unsafe_code)]
-use std::{any::Any, fmt, sync::Arc, time::Duration};
+use std::{
+    any::Any,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+mod options;
+pub use options::{Counters, LoadOptions};
 
 /// Longest accepted virtual name in bytes, and the longest name kept in an [`AssetError`].
 pub const MAX_PATH_LEN: usize = 4096;
@@ -216,6 +227,9 @@ pub struct ServerConfig {
     pub max_vertices: usize,
     /// Indices across all primitives of one request. Default 3 M.
     pub max_indices: usize,
+    /// Temporary memory one request may use for work on what it decoded, such as levels of
+    /// detail. Default 512 MiB.
+    pub max_working_bytes: usize,
     /// Deepest node hierarchy. Default 64.
     pub max_depth: usize,
     /// Most dependencies or references of one file. Default 64.
@@ -237,6 +251,7 @@ impl Default for ServerConfig {
             max_image_pixels: 1 << 24,
             max_vertices: 1_000_000,
             max_indices: 3_000_000,
+            max_working_bytes: 512 << 20,
             max_depth: 64,
             max_references: 64,
             capacity: 1024,
@@ -259,6 +274,9 @@ pub struct LoadCx<'a> {
     path: &'a Path,
     config: &'a ServerConfig,
     inputs: &'a [Vec<u8>],
+    options: Option<&'a dyn LoadOptions>,
+    counters: Option<&'a Counters>,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> LoadCx<'a> {
@@ -269,7 +287,50 @@ impl<'a> LoadCx<'a> {
             path,
             config,
             inputs,
+            options: None,
+            counters: None,
+            cancelled: None,
         }
+    }
+
+    /// The same with the options of the request.
+    #[must_use]
+    pub fn with_options(mut self, options: &'a dyn LoadOptions) -> Self {
+        self.options = Some(options);
+        self
+    }
+
+    /// The same with a place for [`count`](Self::count).
+    #[must_use]
+    pub fn with_counters(mut self, counters: &'a Counters) -> Self {
+        self.counters = Some(counters);
+        self
+    }
+
+    /// The same with a flag that becomes true when nobody waits for the result any more.
+    #[must_use]
+    pub fn with_cancel(mut self, cancelled: &'a AtomicBool) -> Self {
+        self.cancelled = Some(cancelled);
+        self
+    }
+
+    /// The options of the request, if they are of this type.
+    pub fn options<T: LoadOptions>(&self) -> Option<&'a T> {
+        let options: &dyn Any = self.options?;
+        options.downcast_ref()
+    }
+
+    /// Adds to a counter of this load.
+    pub fn count(&self, name: &'static str, n: u64) {
+        if let Some(counters) = self.counters {
+            counters.add(name, n);
+        }
+    }
+
+    /// Whether the result is not wanted any more. A loader that works for long asks now and then
+    /// and returns [`Stage::Busy`].
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.is_some_and(|c| c.load(Ordering::Relaxed))
     }
 
     /// The requested path; relative references resolve against it.
@@ -328,6 +389,11 @@ pub trait Loader: Send + Sync + 'static {
     type Output: Any + Send + Sync;
     /// Lowercase extensions without the dot.
     fn extensions(&self) -> &[&str];
+    /// Whether this loader knows these options and they are valid. The server refuses a request
+    /// with options that its loader does not accept.
+    fn accepts(&self, _options: &dyn LoadOptions) -> bool {
+        false
+    }
     /// Recognize the format from up to [`HEADER_LEN`] leading bytes.
     fn sniff(&self, _header: &[u8]) -> bool {
         false

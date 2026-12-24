@@ -6,6 +6,7 @@ unsafe_allowed = []
 
 [crates]
 pragma_assets_core = 0
+pragma_assets_mesh = 1
 pragma_assets_vfs = 1
 pragma_assets_server = 2
 pragma_assets_formats = 2

@@ -520,6 +520,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pragma_assets_mesh"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "proptest",
+]
+
+[[package]]
 name = "pragma_assets_server"
 version = "0.1.0"
 dependencies = [

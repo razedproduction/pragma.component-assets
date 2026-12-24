@@ -54,18 +54,28 @@ use std::{
     any::TypeId,
     collections::BTreeMap,
     marker::PhantomData,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
 /// Caller-ordered request number, starting at 1. Duplicate requests get their own.
 pub type RequestId = u64;
 
+/// What a slot is known by: the path and the identity of the options.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SlotKey {
+    path: Path,
+    options: Arc<[u8]>,
+}
+
 /// A strong reference to an asset slot, keeping it loaded and watched.
 #[derive(Debug)]
 pub struct Handle<T> {
     id: RequestId,
-    path: Path,
+    slot: SlotKey,
     key: Arc<()>,
     marker: PhantomData<fn() -> T>,
 }
@@ -74,7 +84,7 @@ impl<T> Clone for Handle<T> {
     fn clone(&self) -> Self {
         Self {
             id: self.id,
-            path: self.path.clone(),
+            slot: self.slot.clone(),
             key: self.key.clone(),
             marker: PhantomData,
         }
@@ -89,7 +99,7 @@ impl<T> Handle<T> {
 
     /// The normalized path.
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.slot.path
     }
 
     /// Strong handles to the same slot, this one included.
@@ -101,7 +111,7 @@ impl<T> Handle<T> {
     pub fn downgrade(&self) -> WeakHandle<T> {
         WeakHandle {
             id: self.id,
-            path: self.path.clone(),
+            slot: self.slot.clone(),
             key: Arc::downgrade(&self.key),
             marker: PhantomData,
         }
@@ -112,7 +122,7 @@ impl<T> Handle<T> {
 #[derive(Debug)]
 pub struct WeakHandle<T> {
     id: RequestId,
-    path: Path,
+    slot: SlotKey,
     key: Weak<()>,
     marker: PhantomData<fn() -> T>,
 }
@@ -121,7 +131,7 @@ impl<T> Clone for WeakHandle<T> {
     fn clone(&self) -> Self {
         Self {
             id: self.id,
-            path: self.path.clone(),
+            slot: self.slot.clone(),
             key: self.key.clone(),
             marker: PhantomData,
         }
@@ -133,7 +143,7 @@ impl<T> WeakHandle<T> {
     pub fn upgrade(&self) -> Option<Handle<T>> {
         Some(Handle {
             id: self.id,
-            path: self.path.clone(),
+            slot: self.slot.clone(),
             key: self.key.upgrade()?,
             marker: PhantomData,
         })
@@ -145,6 +155,7 @@ struct Candidate {
     stamp: Option<Stamp>,
     hash: Option<ContentHash>,
     data: Result<Value, AssetError>,
+    counters: Arc<BTreeMap<&'static str, u64>>,
 }
 
 /// A finished request or reload: data for the host to record and apply at the next frame
@@ -152,7 +163,7 @@ struct Candidate {
 #[derive(Clone, Debug)]
 pub struct Completion {
     id: RequestId,
-    path: Path,
+    slot: SlotKey,
     generation: u64,
     candidate: Candidate,
     owner: Arc<()>,
@@ -166,11 +177,12 @@ impl Completion {
 
     /// The asset.
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.slot.path
     }
 
     /// BLAKE3 of the source and its dependencies, each preceded by its length as a
-    /// little-endian `u64`; `None` when a required input could not be read completely.
+    /// little-endian `u64`, then, for a request with options that ask for something, `u64::MAX`
+    /// and their identity; `None` when a required input could not be read completely.
     pub fn hash(&self) -> Option<ContentHash> {
         self.candidate.hash
     }
@@ -178,6 +190,12 @@ impl Completion {
     /// The failure, if the candidate failed.
     pub fn error(&self) -> Option<&AssetError> {
         self.candidate.data.as_ref().err()
+    }
+
+    /// What the loader counted in this load, by name. Not for replays: times may be among them.
+    /// Completions of one version share the numbers.
+    pub fn counters(&self) -> &BTreeMap<&'static str, u64> {
+        &self.candidate.counters
     }
 
     /// The slot's candidate version, increasing by one per finished load or reload.
@@ -190,6 +208,7 @@ trait Dyn: Send + Sync {
     fn ty(&self) -> TypeId;
     fn extension(&self, ext: &str) -> bool;
     fn sniffs(&self, header: &[u8]) -> bool;
+    fn takes(&self, options: &dyn LoadOptions) -> bool;
     fn deps(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Vec<Path>, Stage>;
     fn run(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Value, Stage>;
 }
@@ -205,6 +224,9 @@ impl<L: Loader> Dyn for L {
     }
     fn sniffs(&self, header: &[u8]) -> bool {
         self.sniff(header)
+    }
+    fn takes(&self, options: &dyn LoadOptions) -> bool {
+        self.accepts(options)
     }
     fn deps(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Vec<Path>, Stage> {
         self.dependencies(bytes, cx)
@@ -239,12 +261,45 @@ fn select<'a>(
         .unwrap_or(Err(Stage::Decode))
 }
 
+/// A load in flight. Dropping it, today only with the server, cancels it: queued work does not
+/// start, and a loader that asks [`LoadCx::is_cancelled`] stops early.
+struct Job {
+    handle: AsyncHandle<Option<Candidate>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+type Options = Option<Arc<dyn LoadOptions>>;
+
+fn accepts(loader: &dyn Dyn, options: &Options) -> bool {
+    options.as_ref().is_none_or(|o| loader.takes(o.as_ref()))
+}
+
+fn context<'a>(
+    cx: LoadCx<'a>,
+    options: &'a Options,
+    counters: &'a Counters,
+    cancelled: &'a AtomicBool,
+) -> LoadCx<'a> {
+    let cx = cx.with_counters(counters).with_cancel(cancelled);
+    match options {
+        Some(options) => cx.with_options(options.as_ref()),
+        None => cx,
+    }
+}
+
 struct Slot {
     ty: TypeId,
+    options: Options,
     key: Weak<()>,
     first: RequestId,
     waiting: Vec<RequestId>,
-    job: Option<AsyncHandle<Option<Candidate>>>,
+    job: Option<Job>,
     latest: Option<Candidate>,
     visible: Option<Value>,
     generation: u64,
@@ -260,7 +315,8 @@ pub struct AssetServer {
     vfs: Vfs,
     config: ServerConfig,
     loaders: Loaders,
-    slots: BTreeMap<Path, Slot>,
+    slots: BTreeMap<SlotKey, Slot>,
+    counters: BTreeMap<&'static str, u64>,
     next: RequestId,
     pending: usize,
 }
@@ -287,6 +343,7 @@ impl AssetServer {
             config,
             loaders: vec![],
             slots: BTreeMap::new(),
+            counters: BTreeMap::new(),
             next: 0,
             pending: 0,
         }
@@ -295,6 +352,11 @@ impl AssetServer {
     /// The limits in effect.
     pub fn config(&self) -> &ServerConfig {
         &self.config
+    }
+
+    /// What the loaders counted in all finished loads and reloads so far, by name.
+    pub fn counters(&self) -> &BTreeMap<&'static str, u64> {
+        &self.counters
     }
 
     /// Add a loader. Loaders registered for the same type and extension are told apart by
@@ -311,26 +373,68 @@ impl AssetServer {
     /// [`Stage::Validate`] for an invalid path, a type with no loader or a path loaded as
     /// another type; [`Stage::Busy`] at capacity.
     pub fn load<T: 'static>(&mut self, name: &str) -> Result<Handle<T>, AssetError> {
+        self.request(name, None)
+    }
+
+    /// Like [`load`](Self::load) with options for the loader. The path with other options is
+    /// another asset, with its own versions, reloads and place in the capacity; options with an empty
+    /// [`identity`](LoadOptions::identity) give the same asset as none.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`load`](Self::load), and [`Stage::Validate`] when no loader of `T` accepts the
+    /// options. If only another loader of `T` than that of the file does, the load fails with it.
+    pub fn load_with<T: 'static>(
+        &mut self,
+        name: &str,
+        options: impl LoadOptions,
+    ) -> Result<Handle<T>, AssetError> {
+        self.request(name, Some(Arc::new(options)))
+    }
+
+    fn request<T: 'static>(
+        &mut self,
+        name: &str,
+        options: Options,
+    ) -> Result<Handle<T>, AssetError> {
         let err = |stage| AssetError::new(name, stage);
         let path = Path::new(name).map_err(err)?;
         let ty = TypeId::of::<T>();
-        if !self.loaders.iter().any(|l| l.ty() == ty)
-            || self.slots.get(&path).is_some_and(|s| s.ty != ty)
+        let usable = |l: &Arc<dyn Dyn>| l.ty() == ty && accepts(l.as_ref(), &options);
+        if !self.loaders.iter().any(usable) {
+            return Err(err(Stage::Validate));
+        }
+        let identity = options.as_ref().map(|o| o.identity()).unwrap_or_default();
+        let options = options.filter(|_| !identity.is_empty());
+        // The first of this path; those with other options follow it.
+        let first = SlotKey {
+            path: path.clone(),
+            options: Arc::default(),
+        };
+        let mut same_path = self.slots.range(first..);
+        if same_path
+            .next()
+            .is_some_and(|(key, slot)| key.path == path && slot.ty != ty)
         {
             return Err(err(Stage::Validate));
         }
+        let key = SlotKey {
+            path,
+            options: identity.into(),
+        };
         if self.pending >= self.config.capacity
-            || self.slots.len() >= self.config.capacity && !self.slots.contains_key(&path)
+            || self.slots.len() >= self.config.capacity && !self.slots.contains_key(&key)
         {
             return Err(err(Stage::Busy));
         }
         let id = self.next.checked_add(1).ok_or_else(|| err(Stage::Busy))?;
-        if !self.slots.contains_key(&path) {
-            let job = self.start(path.clone(), ty, None);
+        if !self.slots.contains_key(&key) {
+            let job = self.start(&key, ty, options.clone(), None);
             self.slots.insert(
-                path.clone(),
+                key.clone(),
                 Slot {
                     ty,
+                    options,
                     key: Weak::new(),
                     first: id,
                     waiting: vec![],
@@ -343,38 +447,53 @@ impl AssetServer {
                 },
             );
         }
-        let slot = self.slots.get_mut(&path).ok_or_else(|| err(Stage::Busy))?;
+        let slot = self.slots.get_mut(&key).ok_or_else(|| err(Stage::Busy))?;
         self.next = id;
         self.pending = self.pending.saturating_add(1);
         slot.waiting.push(id);
-        let key = slot.key.upgrade().unwrap_or_default();
-        slot.key = Arc::downgrade(&key);
+        let strong = slot.key.upgrade().unwrap_or_default();
+        slot.key = Arc::downgrade(&strong);
         Ok(Handle {
             id,
-            path,
-            key,
+            slot: key,
+            key: strong,
             marker: PhantomData,
         })
     }
 
     fn start(
         &self,
-        path: Path,
+        key: &SlotKey,
         ty: TypeId,
+        options: Options,
         previous: Option<Option<Stamp>>,
-    ) -> AsyncHandle<Option<Candidate>> {
+    ) -> Job {
+        let SlotKey {
+            path,
+            options: identity,
+        } = key.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
         let (vfs, executor, config, loaders) = (
             self.vfs.clone(),
             self.executor.clone(),
             self.config,
             self.loaders.clone(),
         );
-        self.executor.spawn_async(async move {
+        let handle = self.executor.spawn_async(async move {
             let stamp = vfs.metadata(&executor, path.clone()).await;
             let current = stamp.as_ref().ok().and_then(|x| x.as_ref().ok()).copied();
             if stamp.is_ok() && Some(current) == previous {
                 return None;
             }
+            let counters = Counters::default();
+            let digest = |hasher: &blake3::Hasher| {
+                let mut hasher = hasher.clone();
+                if !identity.is_empty() {
+                    hasher.update(&u64::MAX.to_le_bytes()).update(&identity);
+                }
+                *hasher.finalize().as_bytes()
+            };
             let mut hash = None;
             let mut failed = None;
             let data = async {
@@ -388,10 +507,14 @@ impl AssetServer {
                 hasher
                     .update(&(bytes.len() as u64).to_le_bytes())
                     .update(&bytes);
-                hash = Some(*hasher.finalize().as_bytes());
+                hash = Some(digest(&hasher));
                 let header = bytes.get(..HEADER_LEN).unwrap_or(&bytes);
                 let loader = select(&loaders, ty, path.extension(), header)?;
-                let names = loader.deps(&bytes, &LoadCx::new(&path, &config, &[]))?;
+                if !accepts(loader.as_ref(), &options) {
+                    return Err(Stage::Validate);
+                }
+                let context = |cx| context(cx, &options, &counters, &cancel);
+                let names = loader.deps(&bytes, &context(LoadCx::new(&path, &config, &[])))?;
                 if names.len() > config.max_references {
                     return Err(Stage::Validate);
                 }
@@ -415,9 +538,9 @@ impl AssetServer {
                         .update(&input);
                     inputs.push(input)
                 }
-                hash = Some(*hasher.finalize().as_bytes());
+                hash = Some(digest(&hasher));
                 failed = None;
-                loader.run(&bytes, &LoadCx::new(&path, &budget, &inputs))
+                loader.run(&bytes, &context(LoadCx::new(&path, &budget, &inputs)))
             }
             .await
             .map_err(|stage| {
@@ -431,8 +554,10 @@ impl AssetServer {
                 stamp: current,
                 hash,
                 data,
+                counters: Arc::new(counters.into_map()),
             })
-        })
+        });
+        Job { handle, cancelled }
     }
 
     /// Drain finished requests, ordered by id, without blocking. Each accepted request
@@ -450,24 +575,29 @@ impl AssetServer {
     fn poll(&mut self, reload: bool) -> Vec<Completion> {
         let mut out = vec![];
         let mut probes = vec![];
-        for (path, slot) in &mut self.slots {
+        for (key, slot) in &mut self.slots {
             if reload == slot.latest.is_some() {
-                if let Some(result) = slot.job.as_mut().and_then(AsyncHandle::poll_ready) {
+                if let Some(result) = slot.job.as_mut().and_then(|job| job.handle.poll_ready()) {
                     slot.job = None;
                     slot.last = Instant::now();
                     let candidate = result.unwrap_or_else(|_| {
                         Some(Candidate {
                             stamp: None,
                             hash: None,
-                            data: Err(AssetError::new(path.name(), Stage::Busy)),
+                            data: Err(AssetError::new(key.path.name(), Stage::Busy)),
+                            counters: Arc::default(),
                         })
                     });
                     if let Some(candidate) = candidate {
                         slot.generation = slot.generation.saturating_add(1);
+                        for (name, n) in candidate.counters.iter() {
+                            let total = self.counters.entry(name).or_default();
+                            *total = total.saturating_add(*n);
+                        }
                         if reload {
                             out.push(Completion {
                                 id: slot.first,
-                                path: path.clone(),
+                                slot: key.clone(),
                                 generation: slot.generation,
                                 candidate: candidate.clone(),
                                 owner: self.owner.clone(),
@@ -481,7 +611,7 @@ impl AssetServer {
                     && slot.last.elapsed() >= self.config.watch_interval
                     && probes.len() < self.config.max_probes_per_poll
                 {
-                    probes.push(path.clone())
+                    probes.push(key.clone())
                 }
             }
             if !reload && let Some(candidate) = &slot.latest {
@@ -489,7 +619,7 @@ impl AssetServer {
                     self.pending = self.pending.saturating_sub(1);
                     out.push(Completion {
                         id,
-                        path: path.clone(),
+                        slot: key.clone(),
                         generation: slot.generation,
                         candidate: candidate.clone(),
                         owner: self.owner.clone(),
@@ -497,11 +627,11 @@ impl AssetServer {
                 }
             }
         }
-        for path in probes {
-            if let Some(slot) = self.slots.get(&path) {
+        for key in probes {
+            if let Some(slot) = self.slots.get(&key) {
                 let previous = slot.latest.as_ref().map(|c| c.stamp);
-                let job = self.start(path.clone(), slot.ty, previous);
-                if let Some(slot) = self.slots.get_mut(&path) {
+                let job = self.start(&key, slot.ty, slot.options.clone(), previous);
+                if let Some(slot) = self.slots.get_mut(&key) {
                     slot.job = Some(job)
                 }
             }
@@ -514,7 +644,7 @@ impl AssetServer {
     /// become visible; failures and stale or foreign records leave the previous version.
     pub fn apply(&mut self, event: &Completion) {
         if Arc::ptr_eq(&self.owner, &event.owner)
-            && let Some(slot) = self.slots.get_mut(&event.path)
+            && let Some(slot) = self.slots.get_mut(&event.slot)
             && event.generation > slot.applied
         {
             slot.applied = event.generation;
@@ -526,7 +656,7 @@ impl AssetServer {
 
     /// The published version, if any.
     pub fn get<T: Send + Sync + 'static>(&self, handle: &Handle<T>) -> Option<Arc<T>> {
-        let slot = self.slots.get(&handle.path)?;
+        let slot = self.slots.get(&handle.slot)?;
         if !slot.key.ptr_eq(&Arc::downgrade(&handle.key)) {
             return None;
         }

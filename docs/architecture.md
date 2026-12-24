@@ -10,6 +10,7 @@ and the [M1 editor slice](roadmap.md). Names illustrate the contract. The
 | Layer | Crate | Responsibility |
 |---|---|---|
 | 0 | `pragma_assets_core` | Paths, request IDs, handles, errors, limits and shared loader interfaces |
+| 1 | `pragma_assets_mesh` | Levels of detail of plain mesh data, no I/O |
 | 1 | `pragma_assets_vfs` | Mount resolution and source operations |
 | 2 | `pragma_assets_server` | Request state, registry, scheduling, completion queues and watcher |
 | 2 | `pragma_assets_formats` | Built-in loaders and validated, renderer-independent output types |
@@ -26,7 +27,8 @@ for consumers. GPU upload, font parsing, audio codecs and ECS storage stay outsi
 1. On the caller thread, `load::<T>` validates the virtual path and type. Invalid requests
    return a typed error immediately. Each accepted call receives a monotonically increasing
    `RequestId` and returns a strong `Handle<T>` without waiting for I/O.
-2. The normalized path identifies the asset in M1. Compatible duplicate requests share one
+2. The normalized path, with the identity of the options if there are any (DECISIONS #19),
+   identifies the asset in M1. Compatible duplicate requests share one
    slot and in-flight job. Each ID still gets one completion, including cache hits. Cloning
    a handle preserves its ID. Reject a conflicting type for an occupied path.
 3. The server schedules bounded reads on the pragma.core executor's blocking pool and CPU
@@ -72,31 +74,46 @@ Reject cycles and over-budget inputs with an `AssetError` carrying path and stag
 decode or validate). Publish only validated images, scene trees with meshes and materials,
 or bounded font bytes.
 
-## Automatic levels of detail (M1b, DECISIONS #15)
+## Automatic levels of detail (M1b, DECISIONS #15 to #20)
 
-`pragma_assets_mesh` is planned as a layer 1 crate without I/O. It takes and returns plain mesh data, so
-an importer, a tool or a game can call it.
+`pragma_assets_mesh` takes and returns plain mesh data, without I/O, so an importer, a tool or a game
+can call it. The `Gltf` loader calls it when a request carries `LodImport`.
 
 ```
-mesh -> weld equal corners -> quadrics -> collapse edges, the cheapest first
+primitives of a mesh -> weld equal corners -> quadrics -> collapse edges, the cheapest first
      -> at each target: a level with its own vertices, its triangle count and its error
 ```
 
 - **Kept**: open borders, seams of texture coordinates, hard edges and borders of materials, as far as
-  the error allows. A collapse that turns a triangle over is refused. Skinned vertices keep valid
-  joints and weights.
+  the error allows. A vertex only ever moves onto a neighbour, so all attributes are values from
+  the file. A collapse that turns a triangle over or changes the topology is refused.
+- **Primitives** of a mesh are simplified together. Where two touch in bitwise equal positions, they
+  touch in every level.
 - **Targets**: by default each level has about a quarter of the triangles of the one before. It stops at the
   chosen number of levels, at the largest error, or when little more can be taken away. A mesh that
   cannot be simplified stays as it is, which is no failure.
-- **Error**: the largest distance between a level and the original, estimated. With it the engine sets
-  the size in pixels below which the renderer uses the level (`MeshLod::below`), so that the difference
+- **Error**: how far a level is from the original in shape and looks, estimated (DECISIONS #17).
+  From it follows the size in pixels below which the level may be drawn, so that the difference
   stays under about a pixel.
-- **Order**: ties are broken by index, so results do not depend on workers.
-- **Limits**: those of loading count for the levels too. A mesh over them loads without levels, and the
-  report says so.
+- **Order**: ties are broken by index and one mesh is one sequential job, so results do not depend on workers.
+- **Limits**: levels may use what the model left of the vertices, indices and decoded bytes of its
+  request, in document order, and `max_working_bytes` of temporary memory, estimated before
+  allocating. A mesh over them loads without levels, and `MeshLods::end` says so.
+- **Cancellation**: dropping the server stops its running jobs within a few dozen milliseconds, or up to
+  about a second while a mesh of a million triangles is prepared. Cancelling single requests is part of M2.
+- **Counters**: `lods.*` in `Completion::counters` and `AssetServer::counters`.
 
-Two cases need an artist or an impostor instead: foliage made of loose cards, and small separate parts
-that should merge.
+What it does not do:
+
+- Positions that are nearly but not bitwise equal are different places. Parts that only nearly touch may
+  show a gap of up to twice the error.
+- Pieces are never joined and never vanish. Foliage made of loose cards, and small separate parts
+  that should merge, need an artist or an impostor.
+- Two coincident layers, and edges shared by more than two triangles, stay as they are.
+- A thin part may pass through itself in a coarse level. This is not checked.
+- The error holds for the mesh as given, not for poses of a skin, and for scaling alike in all directions.
+- Primitives drawn as separate objects measure their size from their own centres, so for a moment
+  two of them can be at different levels, with a gap of about the chosen number of pixels.
 
 ## Reload and replay
 

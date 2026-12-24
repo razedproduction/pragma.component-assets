@@ -13,6 +13,7 @@ publish = false
 
 [dependencies]
 pragma_assets_core.workspace = true
+pragma_assets_mesh.workspace = true
 
 [lints]
 workspace = true

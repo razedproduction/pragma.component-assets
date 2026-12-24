@@ -55,6 +55,31 @@ Place Khronos glTF-Sample-Models 2.0 Box/glTF-Binary/Box.glb and the three files
 BoxTextured/glTF there. Clone image-rs/image-png as `suite` under that directory.
 Run `cargo test -p pragma_assets --test editor -- --ignored --nocapture`.
 
+## Levels of detail
+
+Models without levels can get them while loading. This is off unless asked for:
+
+```rust
+let settings = LodSettings::default(); // 4 levels of a quarter each, error up to 5 % of the size
+let model = server.load_with::<GltfScene>("/models/crate.gltf", LodImport::On(settings))?;
+// Once it is loaded, for a renderer that draws each primitive as an object:
+for (size, level) in scene.lods[mesh].primitive(i, &scene.meshes[mesh][i], 1.0) {
+    // Draw `level` while the bounding sphere is less than `size` pixels across.
+}
+```
+
+A mesh that cannot be simplified loads without levels, and `MeshLods::end` says why. Without the
+asset server, call `mesh::build_lods` on plain data. To look at levels of the test models or of
+your own settings, and to measure time and memory:
+
+```bash
+cargo run --locked --release -p pragma_assets_mesh --example lod_images -- target/lods
+cargo run --locked --release -p pragma_assets_mesh --example lod_bench
+```
+
+The method, its limits and what it is not good for are in the
+[architecture](docs/architecture.md#automatic-levels-of-detail-m1b-decisions-15-to-20).
+
 ## Design
 
 - [Roadmap](docs/roadmap.md)

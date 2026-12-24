@@ -20,6 +20,7 @@ blake3 = { version = "1", features = ["pure"] }
 proptest = "1"
 # Internal crates: exact versions (lockstep), as in pragma.core.
 pragma_assets_core = { path = "crates/pragma_assets_core", version = "=0.1.0" }
+pragma_assets_mesh = { path = "crates/pragma_assets_mesh", version = "=0.1.0" }
 pragma_assets_vfs = { path = "crates/pragma_assets_vfs", version = "=0.1.0" }
 pragma_assets_server = { path = "crates/pragma_assets_server", version = "=0.1.0" }
 pragma_assets_formats = { path = "crates/pragma_assets_formats", version = "=0.1.0" }

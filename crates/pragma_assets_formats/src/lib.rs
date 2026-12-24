@@ -19,6 +19,10 @@
 use pragma_assets_core::*;
 use std::io::Cursor;
 
+mod lods;
+pub use lods::{LodEnd, LodImport, MeshLod, MeshLods};
+pub use pragma_assets_mesh::LodSettings;
+
 /// Channels of a decoded image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -239,6 +243,8 @@ pub struct Node {
 pub struct GltfScene {
     /// Meshes, each a list of primitives.
     pub meshes: Vec<Vec<MeshData>>,
+    /// Levels of detail, one entry for each mesh; empty unless asked for with [`LodImport`].
+    pub lods: Vec<MeshLods>,
     /// Materials.
     pub materials: Vec<Material>,
     /// Every node.
@@ -255,6 +261,8 @@ pub struct GltfScene {
 /// Rejected with [`Stage::Validate`]: required extensions, sparse accessors, data URIs,
 /// images stored in buffer views, skinning attributes, non-triangle modes and attribute
 /// types outside the specification's table (planned for M2).
+///
+/// Loaded with [`LodImport`], it also makes levels of detail.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Gltf;
 
@@ -311,6 +319,10 @@ impl Loader for Gltf {
 
     fn sniff(&self, header: &[u8]) -> bool {
         header.starts_with(b"glTF")
+    }
+
+    fn accepts(&self, options: &dyn LoadOptions) -> bool {
+        Self::knows(options)
     }
 
     fn dependencies(&self, bytes: &[u8], cx: &LoadCx<'_>) -> Result<Vec<Path>, Stage> {
@@ -511,12 +523,21 @@ impl Loader for Gltf {
             }
             meshes.push(group)
         }
-        Ok(GltfScene {
+        let mut scene = GltfScene {
             meshes,
+            lods: vec![],
             materials,
             nodes,
             roots,
             images,
-        })
+        };
+        let authored = g.extensions_used().any(|name| name == "MSFT_lod");
+        let left = lods::Left {
+            vertices,
+            indices,
+            bytes: budget,
+        };
+        lods::add_lods(&mut scene, authored, left, cx)?;
+        Ok(scene)
     }
 }

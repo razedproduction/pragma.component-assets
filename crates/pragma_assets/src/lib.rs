@@ -41,6 +41,7 @@
 #![forbid(unsafe_code)]
 pub use pragma_assets_core::*;
 pub use pragma_assets_formats::*;
+pub use pragma_assets_mesh as mesh;
 pub use pragma_assets_server::*;
 pub use pragma_assets_vfs::*;
 

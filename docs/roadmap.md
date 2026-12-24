@@ -269,6 +269,22 @@ way closer. Pass `1.0 / 1.25` to stay below one pixel at all times.
 4. Is a check against surfaces passing through themselves worth its time? Proposal: only if real models show it.
 5. Read `MSFT_lod`? Proposal: with M2, when a real file is at hand.
 
+### M1b acceptance on Windows (2026-12-24)
+
+Windows 10, 8 logical cores, at `2ee873c`. The coordinator read the simplifier, the chain, the sizes, `LodImport` and the changes of the
+server, skimmed the tests, and found no error. Finite values are checked by the glTF loader anyway, so asking for levels fails
+no file that loads without them.
+
+- **Tests**: 62 passed, 0 failed, 1 ignored. **Equal bytes on Windows and Linux are verified** for all levels of the teapot and
+  Suzanne (`equal_bytes_everywhere`). The generated globe and ball differ in the table above (110 instead of 122 pixels for the globe's
+  second level): their input comes from `sin` and `cos` of the platform, so the models themselves are not the same.
+- **Time**, one thread: 5,000 triangles 47 ms, 50,000 0.6 s, 500,000 6.5 s. Memory is not measured on Windows.
+- **Look**, seen by the coordinator for the teapot, Suzanne and the two materials: as described above. The first two levels cannot be told from the original
+  at their size. The last level of the teapot has a gap at the lid that shows its inside when enlarged. The border of the
+  materials stays closed.
+
+**The review's questions, the coordinator's proposals** until the owner decides otherwise: those of the review. The largest error is to be judged again in the renderer.
+
 ## M2 — Dependencies and lifetimes (0.2.0)
 
 - [ ] The dependency graph: a reload of a texture reloads the materials and scenes that use it,

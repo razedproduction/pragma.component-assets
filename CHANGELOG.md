@@ -17,6 +17,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioni
 
 ### Added
 
+- Design: whole characters from glTF, VRM as an optional loader (DECISIONS #21).
 - `pragma_assets_mesh`: makes levels of detail of a triangle mesh by edge collapse with normals,
   texture coordinates, colors and skin weights, with an error for each level and the size on
   screen at which it may be drawn (DECISIONS #16 to #18).

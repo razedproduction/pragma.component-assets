@@ -297,6 +297,17 @@ no file that loads without them.
       emissive strength), font collections
 - [ ] glTF beyond the M1 static subset: data URIs, images in buffer views (textures embedded
       in `.glb`), sparse accessors, skinning attributes for animation
+- [ ] A whole character from one `.glb` (owner, 2026-12-30, DECISIONS #21): skins (joints, weights, inverse bind matrices, more
+      than four weights for a vertex), morph targets with their names and default weights, animation clips of joints and
+      morph weights, vertex colors. All as neutral data that names no type of the renderer or of the animation
+- [ ] The material extensions that the renderer has a use for: clear coat, sheen, anisotropy, specular, IOR, transmission and
+      thickness, unlit. An extension that is not read is **named in the report** with the material that asked for it, and
+      nothing is dropped in silence; a *required* one that is not known stays an error
+- [ ] VRM 0.0 and 1.0 as an optional loader of its own, on the same data: names of the human bones, expressions, and the
+      permissions written in the file, which the tools show
+- [ ] Checked with the skinned and morphing models of the Khronos samples, and by hand with characters from
+      [Humanoit](https://github.com/azakhary/humanoit), Blender and Mixamo. Characters of others are not put into the
+      repository: their terms are for who uses them
 - [ ] Load statistics in a report (bytes read, decode time, failures by stage)
 
 ## M3 — Asset database for tools (0.3.0)
